@@ -46,24 +46,20 @@ nav .get:hover { background: var(--ink); color: var(--bone) }
   .lead, .sum, .credits { width: auto }
   .lead { max-width: 54ch }
   .sum { font-size: max(16px, calc(var(--u) * 2.3)) }
-  nav { gap: min(18px, 3.6vw); font-size: min(1em, 3.25vw) }
-  nav .get { padding: .65em .8em }
+  nav { gap: 18px }
   .credits { display: none }
   #note { left: 5vw; right: 5vw; bottom: max(14px, env(safe-area-inset-bottom)); min-height: 2.9em }
 }
 @media (max-aspect-ratio: 105/100) and (max-height: 700px) { .lead { display: none } }
-/* No room for both links before the slanted edge. */
-@media (min-aspect-ratio: 105/100) and (max-width: 1000px) { nav { flex-direction: column; align-items: flex-start; gap: 8px } }
-@media (min-aspect-ratio: 105/100) and (max-width: 1000px) and (max-height: 620px) { .credits { display: none } }
 /* A phone on its side: the least that says it. */
 @media (min-aspect-ratio: 105/100) and (max-height: 480px) {
   .lead, .credits { display: none }
   h1 { font-size: calc(var(--u) * 7) ; margin-top: auto }
-  nav { margin: 10px 0 auto; font-size: 12px }
-  nav .get { padding: .5em .8em }
+  nav { margin-bottom: auto; font-size: 12px; gap: 12px }
+  nav .get { padding: .65em .7em }
 }
-@media (min-aspect-ratio: 105/100) and (max-height: 340px) {
-  h1 { font-size: calc(var(--u) * 6) }
+@media (min-aspect-ratio: 105/100) and (max-width: 680px) {
   .sum { font-size: 13px }
-  nav { font-size: 11px }
+  nav { font-size: 10.5px; gap: 8px }
+  nav .get { padding: .65em .5em }
 }

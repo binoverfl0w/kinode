@@ -1,8 +1,7 @@
 // The show: a film that leaves the host once, in strips, and friends who hand the strips to each other.
 const $ = id => document.getElementById(id), canvas = $("stage"), pen = canvas.getContext("2d");
-// The button names the visitor's own system, if kinode runs there. Android and ChromeOS call themselves Linux or X11 as well.
-const own = /Windows NT/.test(navigator.userAgent) ? "Windows" : /Linux x86_64/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent) ? "Linux" : "";
-if (own) document.querySelector(".get").textContent = `Download for ${own}`;
+// The button names one system: Linux for those who are on it, Windows for everybody else. Android calls itself Linux too.
+if (/Linux|CrOS/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) document.querySelector(".get").textContent = "Download for Linux";
 const BONE = "#efe6d5", INK = "#12100e", RED = "#d5251c";
 const STRIPS = 10, RATE = 4, AHEAD = 2.100, FLIGHT = 0.620;
 const SEATS = [["Ada", "laptop", "en"], ["Bo", "tv", "de"], ["Cleo", "tablet", "fr"], ["Dov", "laptop", "es"], ["Emi", "phone", "el"], ["Fen", "tv", "pl"], ["Gus", "phone", ""], ["Hal", "laptop", "en"]];
