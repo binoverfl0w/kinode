@@ -1,0 +1,55 @@
+namespace kinode
+
+test "what a page says is read, and nonsense is refused" {
+    assert std.json.decode<Said>("{\"t\":\"hello\",\"name\":\"Ada\"}")? == .Hello { name: "Ada" }
+    assert std.json.decode<Said>("{\"t\":\"play\"}")? == .Play
+    assert std.json.decode<Said>("{\"t\":\"seek\",\"pos\":4200}")? == .Seek { pos: 4200 }
+    assert std.json.decode<Said>("{\"t\":\"state\",\"epoch\":2,\"have\":[1,2],\"ready\":true}")? ==
+        .State { epoch: 2, have: [1, 2], links: [], ready: true, behind: 0 }
+    for bad in ["", "{}", "[]", "{\"t\":\"format disk\"}", "{\"t\":\"seek\",\"pos\":-1}", "{\"t\":\"seek\",\"pos\":99999999999999999999999}"] {
+        assert (try std.json.decode<Said>(bad)).is_err()
+    }
+}
+
+test "rights are words, and only one changes at a time" {
+    assert std.json.decode<Said>("{\"t\":\"grant\",\"id\":3,\"right\":\"jump\",\"on\":true}")? == .Grant { id: 3, right: .Jump, on: true }
+    assert (try std.json.decode<Said>("{\"t\":\"grant\",\"id\":3,\"right\":\"everything\",\"on\":true}")).is_err()
+}
+
+test "what is private on the host's computer is for the host alone, whatever rights somebody has" {
+    for said in ["open\",\"src\":\"/etc/passwd", "look\",\"dir\":\"/", "dress\",\"look\":\""] {
+        assert std.json.decode<Said>("{\"t\":\"$said\"}")?.gate() == .Host
+    }
+    assert Said.Settings { settings: Settings {} }.gate() == .Host && Said.Grant { id: 1, right: .Run, on: true }.gate() == .Host
+    assert Said.Stop.gate() == .With { right: .Run } && Said.Seek { pos: 1 }.gate() == .With { right: .Jump }
+}
+
+test "a message carries its kind beside its fields" {
+    assert std.json.encode<Tell>(.Dealt { n: 3, of: 9 }) == "{\"t\":\"dealt\",\"n\":3,\"of\":9}"
+}
+
+test "slices put back together are the piece" {
+    for size in [1u64, 100, 15999, 16000, 16001, 50000] {
+        let piece: Vec<u8> = [(i % 251).to_u8() for i in 0..size]
+        let whole: Vec<u8> = []
+        for part in 0..slices_of(size) {
+            let out = std.bytes.Bytes.new()
+            put_slice(mut out, piece, 7, part, part % 2 == 0, 258)
+            let .Frame { frame, consumed } = http.ws_decode_frame(out, 65536) else { assert false; return }
+            assert consumed == out.len()
+            assert frame.payload[3] == 7
+            assert std.bytes.load_u32_be(frame.payload, 4).to_u64() == part
+            assert std.bytes.load_u32_be(frame.payload, 8).to_u64() == slices_of(size)
+            assert (frame.payload[12] == 1) == (part % 2 == 0) && frame.payload[13] == 2
+            whole.push_bytes(frame.payload.view_of()[HEAD..frame.payload.len()])
+        }
+        assert whole == piece
+    }
+}
+
+test "names are made fit to show" {
+    assert clean_name("  Ada \n") == "Ada"
+    assert clean_name("") == "Someone"
+    assert clean_name("\u{202e}\u{200b}") == "Someone"
+    assert clean_name("ëëëëëëëëëëëëëëëëëëëëëëëëëëëë") == "ëëëëëëëëëëëëëëëëëëëëëëëë"
+}

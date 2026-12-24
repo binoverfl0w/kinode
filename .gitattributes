@@ -1,0 +1,2 @@
+* text=auto eol=lf
+web/hls.mjs linguist-vendored -diff

@@ -1,0 +1,515 @@
+/// The server: one loop over all connections. It hands out the page, carries what the room says, and
+/// sends slices no faster than the upload allows.
+namespace kinode
+
+/// More than friends and their half-open visits ever need.
+priv const CONNS: u64 = 64
+/// What may be on its way to one connection before it gets more: small, so a jump takes effect at once.
+priv const FULL: u64 = 262144
+/// The longest message a page may send. The lists of a line being set up are the longest.
+priv const LETTER: u64 = 32768
+/// The host may have many addons with long links.
+priv const HOST_LETTER: u64 = 524288
+priv const FRIENDS_DOOR: u64 = 1
+priv const HOST_DOOR: u64 = 2
+priv const BELL: u64 = 3
+
+pub struct Asset { name: str, bytes: Vec<u8> }
+
+pub struct Setup {
+    settings: Settings
+    /// Where the settings are kept.
+    settings_file: str
+    home: str
+    port: u64
+    host_port: u64
+    secret: str
+    host_secret: str
+    max_friends: u64
+    /// Where the pieces are.
+    dir: str
+    near: Vec<str>
+    assets: Vec<Asset>
+}
+
+/// `Empty` is a free slot, `Lobby` has not asked for anything yet, `Seatless` has a WebSocket but no name, `Leaving` only gets what is still to be sent.
+@derive(std.Eq, Copy)
+priv enum Stage { Empty, Lobby, Seatless, Seated { id: u64 }, Leaving }
+
+priv struct Conn {
+    fd: i32
+    gen: u64
+    host: bool
+    stage: Stage
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    sent: u64
+    /// When it came, and when it last said something, in ms.
+    since: u64
+    heard: u64
+    /// Messages in the second that began at `counted`.
+    count: u64
+    counted: u64
+    watching_write: bool
+}
+
+priv fn Conn.left(c: Conn) -> u64 { c.tx.len() - c.sent }
+
+pub struct Server {
+    set: Setup
+    room: Room
+    poller: std.sys.Poller
+    stage: Stand = Stand {}
+    conns: Vec<Conn> = []
+    gen: u64 = 0
+    /// Bytes that may go to friends right now; may dip below zero by one slice.
+    credit: f64 = 0.0
+    credited: u64 = 0
+    /// Pieces read from disk and about to be sent.
+    shelf: Vec<(u64, Vec<u8>)> = []
+    seats_told: u64 = 0
+    gauged_at: u64 = 0
+    loaded: u64 = 0
+    loaded_at: u64 = 0
+    /// Everything ever sent to friends, for the curious.
+    uploaded: u64 = 0
+}
+
+/// Lends the number of an open socket to one operation, without closing it.
+priv fn send_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Option<u64> needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    defer { let _ = std.os.into_raw(move f) }
+    try { .Some(std.sys.Net.send_from(f, tx, from)?) } catch { e => if e.kind is .WouldBlock { .Some(0) } else { .None } }
+}
+
+/// How much came in; nothing at all when the other side is gone.
+priv fn hear_some(fd: i32, mut rx: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    defer { let _ = std.os.into_raw(move f) }
+    try {
+        let n = std.sys.Net.recv_upto(f, mut rx, 65536)?
+        if n == 0 { .None } else { .Some(n) }
+    } catch { e => if e.kind is .WouldBlock { .Some(0) } else { .None } }
+}
+
+priv fn accept_some(door: std.os.Fd) -> Option<i32> needs { std.sys.Net } {
+    let fd = std.sys.Net.accept_nonblocking(door) catch { _ => return .None }
+    .Some(std.os.into_raw(move fd))
+}
+
+priv fn close_raw(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(move std.os.from_raw(fd)) }
+
+priv fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Runs until Ctrl-C, with `first` on if given.
+pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, host: std.os.Fd, bell: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let room = Room { relays: relays(set.settings.helpers) }
+    let s = Server { set, room, poller, credited: ms() }
+    let crew = Crew.idle()
+    s.try_engines(mut crew, ms())
+    if first is .Some(source) { s.put_film(source.clone(), "", "", ms()) }
+    try {
+        let read = std.sys.Interest.of(.Readable)
+        std.sys.Poll.register_fd(mut s.poller, friends.borrow(), std.sys.Token { raw: FRIENDS_DOOR }, read)?
+        std.sys.Poll.register_fd(mut s.poller, host.borrow(), std.sys.Token { raw: HOST_DOOR }, read)?
+        if std.sys.Signals.poll_fd(bell) is .Some(fd) { std.sys.Poll.register_fd(mut s.poller, fd, std.sys.Token { raw: BELL }, read)? }
+        let events: Vec<std.sys.PollEvent> = []
+        let looked: u64 = 0
+        let over = false
+        while !over {
+            let pause: u64 = if s.owes() { 4_000_000 } else { 40_000_000 }
+            let _ = std.sys.Poll.wait(mut s.poller, mut events, .Some(pause))?
+            let now = ms()
+            for e in events {
+                match e.token.raw {
+                    FRIENDS_DOOR => s.welcome_in(friends, false, now)
+                    HOST_DOOR => s.welcome_in(host, true, now)
+                    BELL => { if std.sys.Signals.try_recv(bell)? is .Some(_) { over = true } }
+                    t => s.stir(t, e, mut crew, now)
+                }
+            }
+            if now >= looked + 200 {
+                looked = now
+                s.mind_encoder(mut crew, now)
+                s.mind_errands(mut crew, now)
+                s.mind_cues(crew.encoder is .Some(_), now)
+                s.sweep(now)
+            }
+            s.room.tick(now)
+            s.room.deal(now)
+            if s.room.seats_changed && now >= s.seats_told + 300 {
+                s.room.seats_changed = false
+                s.seats_told = now
+                let seats = s.room.seat_cards()
+                s.room.tell(0, .Seats { seats })
+            }
+            if now >= s.gauged_at + 1000 {
+                s.gauged_at = now
+                let gauges = [seat.gauge for seat in s.room.seats]
+                for k in 0..s.room.seats.len() {
+                    if s.room.seats[k].watches { let to = s.room.seats[k].id; s.room.tell(to, .Gauges { gauges: gauges.clone() }) }
+                }
+            }
+            if now >= s.loaded_at + 2000 {
+                let sent = (s.uploaded - s.loaded) * 8 / (now - s.loaded_at)
+                s.loaded = s.uploaded
+                s.loaded_at = now
+                s.tell_host(.Load { sent })
+            }
+            s.post_letters()
+            s.send_slices(now)
+            s.flush_all()
+        }
+    } catch { e => { crew.dismiss(); s.shut(); fail e } }
+    crew.dismiss()
+    s.shut()
+}
+
+priv fn Server.shut(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
+    // So nobody tries to get back in.
+    s.room.tell(0, .Sorry { why: "The show is over. Thank you for coming." })
+    s.post_letters()
+    s.flush_all()
+    for i in 0..s.conns.len() { s.drop(i) }
+    std.sys.Poll.close(mut s.poller) ?? ()
+}
+
+/// Only for the host's pages.
+pub fn Server.tell_host(mut s: Server, tell: Tell) {
+    for seat in s.room.seats { if seat.host { s.room.letters.push(Letter { to: seat.id, tell: tell.clone() }) } }
+}
+
+/// Who helps browsers find a line to each other.
+pub fn relays(helpers: Vec<str>) -> Vec<Relay> {
+    let out: Vec<Relay> = []
+    for h in helpers { if read_helper(h) is .Some(r) { out.push(r.clone()) } }
+    out
+}
+
+/// `stun:host:port`, or `turn:host:port,user,password`.
+pub fn read_helper(text: str) -> Option<Relay> {
+    if !one_line(text) || text.contains(" ") { return .None }
+    let bits = text.split(",")
+    if text.starts_with("stun:") || text.starts_with("stuns:") {
+        return if bits.len() == 1 && bits[0].len() > 6 { .Some(Relay { urls: text.clone() }) } else { .None }
+    }
+    if bits.len() < 3 || !(text.starts_with("turn:") || text.starts_with("turns:")) { return .None }
+    let start = bits[0].len() + bits[1].len() + 2
+    .Some(Relay { urls: bits[0].clone(), username: bits[1].clone(), credential: text[start..text.len()].clone() })
+}
+
+/// Whether there is something to send that only waits for credit.
+priv fn Server.owes(s: Server) -> bool {
+    for seat in s.room.seats { if !seat.urgent.is_empty() || !seat.jobs.is_empty() { return true } }
+    false
+}
+
+// Coming and going
+
+priv fn Server.welcome_in(mut s: Server, door: std.os.Fd, host: bool, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    for _ in 0..16 {
+        let fd = accept_some(door) ?? return
+        let slot = s.conns.len()
+        for i in 0..s.conns.len() { if s.conns[i].stage is .Empty { slot = i; break } }
+        if slot >= CONNS { close_raw(fd); continue }
+        // Never 0, so a token never looks like a door's.
+        s.gen = s.gen % 0x3fff_ffff + 1
+        let token = std.sys.Token { raw: (s.gen << 32) | slot }
+        let ok = try { std.sys.Poll.register(mut s.poller, fd, token, std.sys.Interest.of(.Readable))?; true } catch { _ => false }
+        if !ok { close_raw(fd); continue }
+        let conn = Conn { fd, gen: s.gen, host, stage: .Lobby, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, since: now, heard: now, count: 0, counted: now, watching_write: false }
+        if slot == s.conns.len() { s.conns.push(conn) } else { s.conns[slot] = conn }
+    }
+}
+
+priv fn Server.drop(mut s: Server, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    let stage = s.conns[i].stage
+    if stage is .Empty { return }
+    let fd = s.conns[i].fd
+    std.sys.Poll.deregister(mut s.poller, fd) ?? ()
+    close_raw(fd)
+    s.conns[i].stage = .Empty
+    s.conns[i].fd = -1
+    s.conns[i].rx = std.bytes.Bytes.new()
+    s.conns[i].tx = std.bytes.Bytes.new()
+    s.conns[i].sent = 0
+    if stage is .Seated { id } { s.room.leave(id) }
+}
+
+/// Connections that never said what they want, or fell silent.
+priv fn Server.sweep(mut s: Server, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    for i in 0..s.conns.len() {
+        let gone = match s.conns[i].stage {
+            .Empty => false
+            .Lobby | .Leaving => now > s.conns[i].since + 15000
+            .Seatless => now > s.conns[i].since + 3_600_000
+            .Seated { .. } => now > s.conns[i].heard + 20000
+        }
+        if gone { s.drop(i) }
+    }
+}
+
+// Listening
+
+priv fn Server.stir(mut s: Server, token: u64, e: std.sys.PollEvent, mut crew: Crew, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process } {
+    let i = token & 0xffff_ffff
+    if i >= s.conns.len() || s.conns[i].stage is .Empty || s.conns[i].gen != token >> 32 { return }
+    if !(e.readable || e.hangup || e.error) { return }
+    let heard = hear_some(s.conns[i].fd, mut s.conns[i].rx)
+    if heard is .None || !s.understand(i, mut crew, now) { s.drop(i) }
+}
+
+/// Deals with everything whole in `rx`. False: this connection is over.
+priv fn Server.understand(mut s: Server, i: u64, mut crew: Crew, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process } {
+    loop {
+        let stage = s.conns[i].stage
+        match stage {
+            .Empty => return true
+            .Leaving => { s.conns[i].rx.clear(); return true }
+            .Lobby => {
+                match read_head(s.conns[i].rx) {
+                    .More => return true
+                    .Bad => { put_reply(mut s.conns[i].tx, "400 Bad Request", "text/plain", "No.\n", false); s.conns[i].stage = .Leaving; s.conns[i].since = now; return true }
+                    .Got { ask, used } => {
+                        s.conns[i].rx.consume(used)
+                        answer(mut s.conns[i], ask, s.set, now)
+                    }
+                }
+            }
+            .Seatless | .Seated { .. } => {
+                match http.ws_decode_frame(s.conns[i].rx, if s.conns[i].host { HOST_LETTER } else { LETTER }) {
+                    .Incomplete => return true
+                    .TooLarge { .. } | .Malformed => return false
+                    .Frame { frame, consumed } => {
+                        s.conns[i].rx.consume(consumed)
+                        if !frame.masked || !frame.fin || !s.conns[i].in_measure(now) { return false }
+                        match frame.opcode {
+                            1 => {
+                                let text = std.bytes.to_str(frame.payload) catch { _ => return false }
+                                let said = std.json.decode<Said>(text) catch { _ => return false }
+                                if !s.obey(i, said, mut crew, now) { return false }
+                            }
+                            9 => http.ws_encode_frame_into(mut s.conns[i].tx, true, 10, frame.payload, .None)
+                            10 => {}
+                            _ => return false
+                        }
+                    }
+                }
+            }
+        }
+        continue
+    }
+}
+
+/// Notes a message, and says whether they come at a rate a page would send them.
+priv fn Conn.in_measure(mut c: Conn, now: u64) -> bool {
+    c.heard = now
+    if now >= c.counted + 1000 { c.counted = now; c.count = 0 }
+    c.count += 1
+    c.count <= 200
+}
+
+/// A request's answer: a file of the page, the WebSocket, or nothing to be found here.
+priv fn answer(mut c: Conn, ask: Ask, set: Setup, now: u64) {
+    c.since = now
+    let secret = if c.host { set.host_secret } else { set.secret }
+    let port = if c.host { set.host_port } else { set.port }
+    let name = behind_secret(ask.path, secret)
+    if name is .Some(n) && (!c.host || is_here(ask.host, port)) {
+        if n == "ws" {
+            let accept = http.websocket_accept_key(ask.key)
+            if ask.upgrade && ask.version == "13" && own_page(ask) && !accept.is_empty() {
+                put_upgrade(mut c.tx, accept)
+                c.stage = .Seatless
+                return
+            }
+        } else {
+            let file = if n.is_empty() { "index.html" } else { n }
+            for a in set.assets {
+                if a.name == file { put_reply(mut c.tx, "200 OK", kind_of(file), a.bytes, c.host); c.stage = .Leaving; return }
+            }
+        }
+    }
+    put_reply(mut c.tx, "404 Not Found", "text/plain", "Nothing here.\n", false)
+    c.stage = .Leaving
+}
+
+priv fn Server.obey(mut s: Server, i: u64, said: Said, mut crew: Crew, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process } {
+    let host = s.conns[i].host
+    let stage = s.conns[i].stage
+    let .Seated { id } = stage else {
+        let .Hello { name, key } = said else { return false }
+        if key.len() > 64 { return false }
+        // The same page again, after its line broke or in another tab: its old seat is free, even if that line looks alive from here.
+        if s.room.with_key(key, host) is .Some(old) {
+            if s.conn_of(old) is .Some(at) { s.room.leave(old); s.show_out(at, "You went on watching in another tab.", now) }
+        }
+        let no: Option<str> = if host { .None } else if s.room.refuses(key) is .Some(why) { .Some(why) } else if s.room.friends() >= s.set.max_friends { .Some("Every seat is taken.") } else { .None }
+        if no is .Some(why) {
+            s.show_out(i, why, now)
+            return true
+        }
+        let invite: Option<Invite> = if host {
+            .Some(Invite { address: s.set.settings.address.clone(), port: s.set.port, path: "/${s.set.secret}/", near: s.set.near.clone() })
+        } else { .None }
+        s.conns[i].stage = .Seated { id: s.room.join(name, key, host, now, move invite) }
+        if host {
+            let settings = s.set.settings.clone()
+            s.tell_host(.Settings { settings })
+            s.tell_encoded()
+            s.tell_folder()
+        }
+        s.tell_picture()
+        return true
+    }
+    match said.gate() {
+        .Anyone => {}
+        .Friend => if host { return false }
+        .Host => if !host { return false }
+        .With { right } => if !s.room.lets(id, right) { return true }
+    }
+    match said {
+        .Hello { .. } => return false
+        .State { epoch, have, links, ready, behind, gauge } => { s.room.state(id, epoch, have.clone(), links, ready, behind); s.room.gauge(id, gauge) }
+        .Sharing { gives, lines, limit } => s.room.set_sharing(id, gives, lines, limit)
+        .Watch { on } => s.room.watch(id, on)
+        .Grant { id: whom, right, on } => s.room.grant(whom, right, on)
+        .House { mesh, locked } => s.room.set_house(mesh, locked)
+        .Dress { look } => { if !s.room.dress(look) { return false } }
+        .Remove { id: whom } => {
+            let at = s.conn_of(whom)
+            if s.room.remove(whom) && at is .Some(k) { s.show_out(k, "The host removed you from the room.", now) }
+        }
+        .Need { n, parts } => { if parts.len() > 1024 { return false }; s.room.need(id, n, parts, now) }
+        .Ping { c: clock } => put_tell(mut s.conns[i].tx, .Pong { c: clock, s: now })
+        .Signal { to, data } => {
+            // Only between friends: the host's page takes no part in passing slices on.
+            if s.room.may_link(id, to) { s.room.tell(to, .Signal { from: id, data: data.clone() }) }
+        }
+        .Chat { text } => {
+            let text = clean_text(text, 500)
+            if !text.is_empty() { s.room.tell(0, .Chat { from: id, text }) }
+        }
+        .Subs { n } => s.want_subs(id, n)
+        .Open { src, title, poster, back, headers } => { s.open(mut crew, Opening { src: src.clone(), title: clean_text(title, 200), poster: picture(poster), back: picture(back), headers: headers.clone() }, now) }
+        .Links { links } => { s.more_subs(links) }
+        .Stop => { s.take_off(mut crew, FilmCard {}, now) }
+        .Audio { n } => { s.set_audio(mut crew, n, now) }
+        .Settings { settings } => { s.set_settings(mut crew, settings.clone(), now) }
+        .Look { dir } => { s.look(id, dir) }
+        .Play => s.room.play_by(id, now)
+        .Pause => s.room.pause_by(id, now)
+        .Seek { pos } => s.room.seek_by(id, pos, now)
+        .Quality { kbits } => s.set_quality(mut crew, kbits, now)
+        .Queue { names } => s.room.set_queue(id, names)
+        .Next => { let by = s.room.queue_by; if !s.room.queue.is_empty() { s.room.tell(by, .Next) } }
+    }
+    true
+}
+
+/// Ends a connection with a word why. What is still to be sent goes out first.
+priv fn Server.show_out(mut s: Server, i: u64, why: str, now: u64) {
+    put_tell(mut s.conns[i].tx, .Sorry { why: why.clone() })
+    s.conns[i].stage = .Leaving
+    s.conns[i].since = now
+}
+
+// Sending
+
+priv fn put_tell(mut out: std.bytes.Bytes, tell: Tell) {
+    http.ws_encode_frame_into(mut out, true, 1, std.json.encode<Tell>(tell), .None)
+}
+
+priv fn Server.post_letters(mut s: Server) {
+    let letters: Vec<Letter> = []
+    std.mem.swap(mut letters, mut s.room.letters)
+    for l in letters {
+        for i in 0..s.conns.len() {
+            let stage = s.conns[i].stage
+            let .Seated { id } = stage else { continue }
+            if l.to == 0 || l.to == id { put_tell(mut s.conns[i].tx, l.tell) }
+        }
+    }
+}
+
+priv fn Server.conn_of(s: Server, seat: u64) -> Option<u64> {
+    for i in 0..s.conns.len() {
+        if s.conns[i].stage is .Seated { id } { if id == seat { return .Some(i) } }
+    }
+    .None
+}
+
+priv fn Server.send_slices(mut s: Server, now: u64) needs { std.sys.Fs } {
+    let rate = s.set.settings.upload.to_f64() / 8.0
+    s.credit = std.num.min(s.credit + rate * now.saturating_sub(s.credited).to_f64(), rate * 200.0)
+    s.credited = now
+    let open: Vec<u64> = []
+    for c in s.conns { if c.stage is .Seated { id } { if c.left() < FULL { open.push(id) } } }
+    for host in [true, false] {
+        loop {
+            if !host && s.credit <= 0.0 { break }
+            let (seat, job) = s.room.next_job(host, { id => open.contains(id) }) ?? break
+            let i = s.conn_of(seat) ?? continue
+            if s.room.is_mark(job) {
+                put_tell(mut s.conns[i].tx, .Dealt { n: job.n, of: job.part })
+                continue
+            }
+            let k = s.piece(job.n) ?? continue
+            let before = s.conns[i].tx.len()
+            put_slice(mut s.conns[i].tx, s.shelf[k].1, job.n, job.part, job.relay, s.room.film.take)
+            let size = s.conns[i].tx.len() - before
+            if s.conns[i].left() >= FULL { open.retain { id => id != seat } }
+            if !host {
+                s.credit -= size.to_f64()
+                s.uploaded += size
+            }
+            continue
+        }
+    }
+}
+
+/// Where piece `n` is on the shelf, fetched from disk if need be.
+priv fn Server.piece(mut s: Server, n: u64) -> Option<u64> needs { std.sys.Fs } {
+    for k in 0..s.shelf.len() { if s.shelf[k].0 == n { return .Some(k) } }
+    let bytes = std.sys.Fs.read(s.piece_path(n)) catch { _ => return .None }
+    // Its size was counted into slices already, so it has to be the same.
+    if bytes.len() != s.room.sizes[n] { return .None }
+    if s.shelf.len() >= 6 { let _ = try s.shelf.remove(0) }
+    s.shelf.push((n, bytes))
+    .Some(s.shelf.len() - 1)
+}
+
+priv fn Server.flush_all(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
+    for i in 0..s.conns.len() {
+        if s.conns[i].stage is .Empty { continue }
+        if !s.conns[i].flush() { s.drop(i); continue }
+        // Asks to hear when there is room again, only while there is something waiting.
+        let want = s.conns[i].left() > 0
+        if want == s.conns[i].watching_write { continue }
+        s.conns[i].watching_write = want
+        let interest = std.sys.Interest.of(.Readable)
+        if want { interest = interest.with(.Writable) }
+        let token = std.sys.Token { raw: (s.conns[i].gen << 32) | i }
+        std.sys.Poll.modify(mut s.poller, s.conns[i].fd, token, interest) ?? ()
+    }
+}
+
+/// Sends what the socket takes. False: this connection is over.
+priv fn Conn.flush(mut c: Conn) -> bool needs { std.sys.Net } {
+    while c.left() > 0 {
+        let n = send_some(c.fd, c.tx, c.sent) ?? return false
+        if n == 0 { break }
+        c.sent += n
+    }
+    if c.left() == 0 {
+        c.tx.clear()
+        c.sent = 0
+        return !(c.stage is .Leaving)
+    }
+    if c.sent > 1_048_576 {
+        c.tx.consume(c.sent)
+        c.sent = 0
+    }
+    true
+}

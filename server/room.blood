@@ -1,0 +1,636 @@
+/// The room: who is in it, where the film is, and who is sent which slice. No clock, sockets or files
+/// here: every call says what time it is, and `letters` and `next_job` say what to send.
+namespace kinode
+
+/// How many pieces ahead of the film are sent out.
+pub const AHEAD: u64 = 10
+/// How long the room waits for someone who has no picture yet, in ms.
+pub const PATIENCE: u64 = 15000
+/// The least that a piece is taken to weigh, in bytes, when judging who falls behind.
+priv const WEIGHT: u64 = 2_000_000
+
+/// One slice for one seat. `part` equal to the number of slices is the mark after the last one.
+@derive(Copy, std.Eq, std.Show)
+pub struct Job { n: u64, part: u64, relay: bool }
+
+pub struct Seat {
+    id: u64
+    key: str = ""
+    /// The subtitle track it wants, from 1.
+    sub: u64 = 0
+    name: str
+    /// Who this is, the same after coming back.
+    who: u64 = 0
+    /// At this computer: costs no upload, is not in the friends' mesh, and sees what is private here. What anybody may do is a
+    /// matter of rights, see `Room.may`; from here one has them all.
+    host: bool
+    ready: bool = false
+    /// Whether the room waits for this seat. Someone who comes in late or falls out does not stop everybody.
+    counted: bool = false
+    links: Vec<u64> = []
+    have: Vec<u64> = []
+    behind: u64 = 0
+    /// How much of the passing on it takes, from almost 0 to 1: less when it falls behind, more again when it keeps up.
+    share: f64 = 1.0
+    urgent: Vec<Job> = []
+    jobs: Vec<Job> = []
+    done: u64 = 0
+    /// Its own wishes: to pass slices on, with at most `limit` kbit/s unless that is 0, and to have lines to friends.
+    gives: bool = true
+    limit: u64 = 0
+    lines: bool = true
+    /// What the host decided about this one, where that differs from the room.
+    own: Vec<Choice> = []
+    asked_at: Option<u64> = .None
+    gauge: Gauge = Gauge {}
+    watches: bool = false
+}
+
+@derive(Copy)
+pub struct Choice { right: Right, on: bool }
+
+/// Somebody who had a seat, so that what holds for them still does when they come back. They are known by their page's key, which
+/// survives loading it anew.
+priv struct Person { who: u64, key: str, name: str, own: Vec<Choice> = [], removed: bool = false }
+
+/// How many are remembered.
+priv const PEOPLE: u64 = 500
+
+priv fn Seat.waiting_jobs(s: Seat) -> u64 { s.jobs.len() - s.done }
+
+/// A slice sent again, to `by`, who passes it on.
+priv struct Again { n: u64, part: u64, by: u64, at: u64 }
+
+/// A message for one seat, or for all of them when `to` is 0.
+pub struct Letter { to: u64, tell: Tell }
+
+pub struct Room {
+    film: FilmCard = FilmCard {}
+    relays: Vec<Relay> = []
+    /// Bytes of each piece, 0 for those not encoded yet.
+    sizes: Vec<u64> = []
+    seats: Vec<Seat> = []
+    last_id: u64 = 0
+    epoch: u64 = 0
+    wanted: bool = false
+    running: bool = false
+    pos: u64 = 0
+    at: u64 = 0
+    waited_from: u64 = 0
+    waiting: Vec<u64> = []
+    dealt: Vec<u64> = []
+    again: Vec<Again> = []
+    letters: Vec<Letter> = []
+    /// Whose turn it is to be sent a slice.
+    turn: u64 = 0
+    seats_changed: bool = false
+    /// Whether friends pass slices on at all.
+    mesh: bool = true
+    /// Whether only those who were here before get in.
+    locked: bool = false
+    /// What everybody may do about whom the host decided nothing else.
+    rights: Vec<Right> = [.Pass, .Wait, .Pause]
+    /// Who paused, or 0.
+    by: u64 = 0
+    /// How the host suggests subtitles should look.
+    look: str = ""
+    /// What the host's page would put on next, and which seat that page has.
+    queue: Vec<str> = []
+    queue_by: u64 = 0
+    /// Everybody who had a seat, the longest known first.
+    people: Vec<Person> = []
+    last_who: u64 = 0
+}
+
+/// Puts `film` on, or takes off what was on. Someone has to press play.
+pub fn Room.put_on(mut r: Room, move film: FilmCard, now: u64) {
+    r.film = move film
+    r.wanted = false
+    r.by = 0
+    r.running = false
+    for s in mut r.seats { s.sub = 0 }
+    r.seek(0, now)
+    r.swap(now)
+}
+
+/// The same film goes on from here in new pieces, with other sound or another quality.
+pub fn Room.retake(mut r: Room, take: u64, now: u64) {
+    r.film.take = take
+    r.seek(r.position(now), now)
+    r.swap(now)
+}
+
+priv fn Room.swap(mut r: Room, now: u64) {
+    r.sizes = [0u64 for _ in 0..r.film.pieces]
+    r.tell(0, .Film { film: r.film.clone(), play: r.play_card(now) })
+}
+
+/// Where the film is at `now`, in ms.
+pub fn Room.position(r: Room, now: u64) -> u64 {
+    if !r.running { return r.pos }
+    std.num.min(r.pos + now.saturating_sub(r.at), r.film.duration)
+}
+
+pub fn Room.play_card(r: Room, now: u64) -> PlayCard {
+    PlayCard { epoch: r.epoch, wanted: r.wanted, running: r.running, pos: r.position(now), at: now, waiting: r.waiting.clone(), by: r.by }
+}
+
+pub fn Room.seat_cards(r: Room) -> Vec<SeatCard> {
+    [SeatCard { id: s.id, name: s.name.clone(), host: s.host, ready: s.ready, links: s.links.clone(), gives: s.gives, lines: s.lines, limit: s.limit, who: s.who, rights: r.rights_of(s) } for s in r.seats]
+}
+
+pub fn Room.friends(r: Room) -> u64 {
+    let n: u64 = 0
+    for s in r.seats { if !s.host { n += 1 } }
+    n
+}
+
+priv fn Room.find(r: Room, id: u64) -> Option<u64> {
+    for i in 0..r.seats.len() { if r.seats[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Room.tell(mut r: Room, to: u64, move tell: Tell) { r.letters.push(Letter { to, tell }) }
+
+priv fn Room.say_play(mut r: Room, now: u64) {
+    let play = r.play_card(now)
+    r.tell(0, .Play { play })
+}
+
+/// Someone comes in. They get to know everything they missed.
+pub fn Room.join(mut r: Room, name: str, key: str, host: bool, now: u64, move invite: Option<Invite>) -> u64 {
+    r.last_id += 1
+    let id = r.last_id
+    let seat = Seat { id, key: key.clone(), name: clean_name(name), host }
+    if host { r.last_who += 1; seat.who = r.last_who } else {
+        let p = r.person(key, seat.name)
+        seat.who = r.people[p].who
+        seat.own = r.people[p].own.clone()
+    }
+    r.seats.push(move seat)
+    let dealt = [Dealt { n, of: slices_of(r.sizes[n]) } for n in r.dealt]
+    let welcome: Tell = .Welcome { id, host, film: r.film.clone(), seats: r.seat_cards(), play: r.play_card(now), dealt, relays: r.relays.clone(), invite, mesh: r.mesh, locked: r.locked, rights: r.rights.clone(), look: r.look.clone(), queue: r.queue.clone() }
+    r.tell(id, move welcome)
+    r.seats_changed = true
+    id
+}
+
+/// Where in `people` whoever comes in is, added if need be. On a page not seen before, what was taken away
+/// from the last one of that name is taken away from them too, if that one is not here. What was given is not theirs: anybody can
+/// call themselves that.
+priv fn Room.person(mut r: Room, key: str, name: str) -> u64 {
+    let found: Option<u64> = .None
+    for i in 0..r.people.len() { if !key.is_empty() && r.people[i].key == key { found = .Some(i) } }
+    if found is .Some(i) { r.people[i].name = name.clone(); return i }
+    let own: Vec<Choice> = []
+    for p in r.people {
+        if p.name != name || r.is_here(p.who) { continue }
+        own = []
+        for c in p.own { if !c.on { own.push(c) } }
+    }
+    if r.people.len() >= PEOPLE {
+        // Rather somebody about whom nothing was decided.
+        let gone: Option<u64> = .None
+        for i in 0..r.people.len() {
+            if r.is_here(r.people[i].who) { continue }
+            if gone is .None { gone = .Some(i) }
+            if !r.people[i].removed && r.people[i].own.is_empty() { gone = .Some(i); break }
+        }
+        if gone is .Some(i) { let _ = try r.people.remove(i) }
+    }
+    r.last_who += 1
+    r.people.push(Person { who: r.last_who, key: key.clone(), name: name.clone(), own })
+    r.people.len() - 1
+}
+
+priv fn Room.is_here(r: Room, who: u64) -> bool {
+    for s in r.seats { if s.who == who { return true } }
+    false
+}
+
+/// Someone goes. What they were still to pass on, the others ask for again.
+pub fn Room.leave(mut r: Room, id: u64) {
+    r.seats.retain { s => s.id != id }
+    r.again.retain { a => a.by != id }
+    for i in 0..r.seats.len() { r.seats[i].links = [l for l in r.seats[i].links if l != id] }
+    if r.queue_by == id { r.set_queue(0, []) }
+    r.seats_changed = true
+}
+
+/// Why somebody new with this key is not let in, if so.
+pub fn Room.refuses(r: Room, key: str) -> Option<str> {
+    let known = false
+    for p in r.people {
+        if key.is_empty() || p.key != key { continue }
+        if p.removed { return .Some("The host removed you from the room.") }
+        known = true
+    }
+    if r.locked && !known { .Some("The room is locked. Ask the host to let you in.") } else { .None }
+}
+
+/// Shows somebody out. True if there was such a friend.
+pub fn Room.remove(mut r: Room, id: u64) -> bool {
+    let i = r.find(id) ?? return false
+    if r.seats[i].host { return false }
+    let who = r.seats[i].who
+    for p in mut r.people { if p.who == who { p.removed = true } }
+    r.leave(id)
+    r.tell(0, .Gone { id })
+    true
+}
+
+pub fn Room.set_house(mut r: Room, mesh: bool, locked: bool) {
+    r.mesh = mesh
+    r.locked = locked
+    if !mesh { for i in 0..r.seats.len() { r.take_back(i) } }
+    r.tell_house()
+}
+
+priv fn Room.tell_house(mut r: Room) { r.tell(0, .House { mesh: r.mesh, locked: r.locked, rights: r.rights.clone() }) }
+
+/// What the host's page `by` would put on next.
+pub fn Room.set_queue(mut r: Room, by: u64, names: Vec<str>) {
+    r.queue = [clean_text(names[i], 200) for i in 0..std.num.min(names.len(), 50)]
+    r.queue_by = by
+    r.tell(0, .Queue { names: r.queue.clone() })
+}
+
+/// False if that is no look a page would send.
+pub fn Room.dress(mut r: Room, look: str) -> bool {
+    if look.len() > 1000 { return false }
+    r.look = look.clone()
+    r.tell(0, .Dress { look: look.clone() })
+    true
+}
+
+/// Decides about one right: of the friend `id`, or of all with an `id` of 0. What is decided about one goes before what holds for all.
+pub fn Room.grant(mut r: Room, id: u64, right: Right, on: bool) {
+    let usual = r.rights.contains(right)
+    if id == 0 {
+        if on == usual { return }
+        r.rights.retain { x => x != right }
+        if on { r.rights.push(right) }
+        r.tell_house()
+    } else {
+        let i = r.find(id) ?? return
+        if r.seats[i].host { return }
+        let own = [c for c in r.seats[i].own if c.right != right]
+        // Back to what is usual, it follows the room again.
+        if on != usual { own.push(Choice { right, on }) }
+        let who = r.seats[i].who
+        r.seats[i].own = own.clone()
+        for p in mut r.people { if p.who == who { p.own = own.clone() } }
+    }
+    if right is .Pass { for i in 0..r.seats.len() { if !r.seats[i].host && !r.may(i, .Pass) { r.take_back(i) } } }
+    r.seats_changed = true
+}
+
+/// Whether the one on seat number `i` in `seats` may do this.
+priv fn Room.may(r: Room, i: u64, right: Right) -> bool { r.seat_may(r.seats[i], right) }
+
+priv fn Room.seat_may(r: Room, s: Seat, right: Right) -> bool {
+    if s.host { return true }
+    // Running the show takes these.
+    if right is .Pause | .Jump && r.seat_may(s, .Run) { return true }
+    for c in s.own { if c.right == right { return c.on } }
+    r.rights.contains(right)
+}
+
+pub fn Room.lets(r: Room, id: u64, right: Right) -> bool { let i = r.find(id) ?? return false; r.may(i, right) }
+
+priv fn Room.rights_of(r: Room, s: Seat) -> Vec<Right> {
+    let all: [Right; 5] = [.Pass, .Wait, .Pause, .Jump, .Run]
+    [x for x in all if r.seat_may(s, x)]
+}
+
+pub fn Room.set_sharing(mut r: Room, id: u64, gives: bool, lines: bool, limit: u64) {
+    let i = r.find(id) ?? return
+    r.seats[i].gives = gives && lines
+    r.seats[i].lines = lines
+    r.seats[i].limit = std.num.min(limit, 1_000_000)
+    if !r.seats[i].gives { r.take_back(i) }
+    r.seats_changed = true
+}
+
+/// Whether two friends may set up a line to each other.
+pub fn Room.may_link(r: Room, a: u64, b: u64) -> bool {
+    let i = r.find(a) ?? return false
+    let k = r.find(b) ?? return false
+    r.mesh && i != k && !r.seats[i].host && !r.seats[k].host && r.seats[i].lines && r.seats[k].lines
+}
+
+priv fn Room.gives(r: Room, i: u64) -> bool { r.mesh && !r.seats[i].host && r.seats[i].gives && r.may(i, .Pass) }
+
+/// What seat `i` was still to be sent to pass on, the others now get from here.
+priv fn Room.take_back(mut r: Room, i: u64) {
+    let id = r.seats[i].id
+    let orphans: Vec<Job> = []
+    for k in 0..r.seats[i].urgent.len() {
+        if r.seats[i].urgent[k].relay { orphans.push(r.seats[i].urgent[k]); r.seats[i].urgent[k].relay = false }
+    }
+    for k in r.seats[i].done..r.seats[i].jobs.len() {
+        if r.seats[i].jobs[k].relay { orphans.push(r.seats[i].jobs[k]); r.seats[i].jobs[k].relay = false }
+    }
+    r.again.retain { a => a.by != id }
+    let links = r.seats[i].links.clone()
+    for t in 0..r.seats.len() {
+        if !links.contains(r.seats[t].id) { continue }
+        for j in orphans { if !r.seats[t].have.contains(j.n) { r.seats[t].urgent.push(Job { n: j.n, part: j.part, relay: false }) } }
+    }
+}
+
+/// Who sat here with this key before.
+pub fn Room.with_key(r: Room, key: str, host: bool) -> Option<u64> {
+    if key.is_empty() { return .None }
+    for s in r.seats { if s.host == host && s.key == key { return .Some(s.id) } }
+    .None
+}
+
+/// Piece `n` is encoded.
+pub fn Room.encoded(mut r: Room, n: u64, bytes: u64) { if n < r.sizes.len() { r.sizes[n] = bytes } }
+
+/// The first piece the film needs, now or soon, that is not encoded.
+pub fn Room.lacks(r: Room, now: u64, soon: u64) -> Option<u64> {
+    let first = r.first_piece(now)
+    for n in first..std.num.min(first + soon, r.sizes.len()) { if r.sizes[n] == 0 { return .Some(n) } }
+    .None
+}
+
+/// Pictures do not start quite at the edge of a piece, so right after one the piece before is wanted too.
+priv fn Room.first_piece(r: Room, now: u64) -> u64 { r.position(now).saturating_sub(300) / r.film.piece }
+
+pub fn Room.play(mut r: Room, now: u64) {
+    if r.wanted || r.film.show == 0 { return }
+    if r.pos >= r.film.duration { r.seek(0, now) }
+    r.wanted = true
+    r.by = 0
+    r.waited_from = now
+    for s in mut r.seats { s.counted = true }
+    r.settle(now)
+    r.say_play(now)
+}
+
+/// Somebody presses pause. Who may not has those asked who run the show, though not over and over.
+pub fn Room.pause_by(mut r: Room, id: u64, now: u64) {
+    let i = r.find(id) ?? return
+    if !r.wanted { return }
+    if r.may(i, .Pause) {
+        r.by = id
+        r.pause(now)
+        return
+    }
+    if r.seats[i].asked_at is .Some(at) { if now < at + 3000 { return } }
+    r.seats[i].asked_at = .Some(now)
+    for k in 0..r.seats.len() { if r.may(k, .Run) { let to = r.seats[k].id; r.tell(to, .Asks { from: id }) } }
+}
+
+/// Somebody presses play. Who may only pause can end a pause with it: starting the film is for who runs the show.
+pub fn Room.play_by(mut r: Room, id: u64, now: u64) {
+    let i = r.find(id) ?? return
+    if r.may(i, .Run) || r.may(i, .Pause) && r.begun() { r.play(now) }
+}
+
+/// Whether the film is somewhere between its beginning and its end.
+priv fn Room.begun(r: Room) -> bool { r.wanted || r.pos > 0 && r.pos < r.film.duration }
+
+/// Somebody jumps. That is no way to begin the film without the right to.
+pub fn Room.seek_by(mut r: Room, id: u64, pos: u64, now: u64) {
+    let i = r.find(id) ?? return
+    if r.may(i, .Run) { r.seek(pos, now) } else if r.may(i, .Jump) && r.begun() { r.seek(std.num.max(pos, 1), now) }
+}
+
+pub fn Room.pause(mut r: Room, now: u64) {
+    if !r.wanted { return }
+    r.stop(now)
+    r.wanted = false
+    r.waiting = []
+    r.say_play(now)
+}
+
+priv fn Room.stop(mut r: Room, now: u64) {
+    r.pos = r.position(now)
+    r.at = now
+    r.running = false
+}
+
+/// Jumps. Everybody starts filling up again from there.
+pub fn Room.seek(mut r: Room, pos: u64, now: u64) {
+    r.pos = std.num.min(pos, r.film.duration)
+    r.at = now
+    r.running = false
+    r.epoch += 1
+    r.waited_from = now
+    r.dealt = []
+    r.again = []
+    for s in mut r.seats {
+        s.ready = false
+        s.counted = true
+        s.urgent = []
+        s.jobs = []
+        s.done = 0
+    }
+    r.settle(now)
+    r.say_play(now)
+}
+
+pub fn Room.state(mut r: Room, id: u64, epoch: u64, move have: Vec<u64>, links: Vec<u64>, ready: bool, behind: u64) {
+    if epoch != r.epoch { return }
+    let i = r.find(id) ?? return
+    let known: Vec<u64> = []
+    for l in links {
+        if l == id || known.contains(l) || known.len() >= r.seats.len() { continue }
+        if r.find(l) is .Some(at) && !r.seats[at].host { known.push(l) }
+    }
+    if known != r.seats[i].links || ready != r.seats[i].ready { r.seats_changed = true }
+    r.seats[i].links = move known
+    have.truncate(64)
+    r.seats[i].have = move have
+    r.seats[i].ready = ready
+    r.seats[i].behind = behind
+    let weight = r.weight(if r.dealt.is_empty() { 0 } else { r.dealt[r.dealt.len() - 1] })
+    if behind > weight / 5 { r.seats[i].share = std.num.max(r.seats[i].share * 0.6, 0.02) }
+    else if behind < weight / 20 { r.seats[i].share = std.num.min(r.seats[i].share * 1.25 + 0.01, 1.0) }
+    if ready { r.seats[i].counted = true }
+}
+
+pub fn Room.gauge(mut r: Room, id: u64, g: Gauge) {
+    let i = r.find(id) ?? return
+    r.seats[i].gauge = Gauge { id, ahead: std.num.min(g.ahead, 600_000), host: std.num.min(g.host, 10_000_000), friends: std.num.min(g.friends, 10_000_000), passed: std.num.min(g.passed, 10_000_000), trip: std.num.min(g.trip, 60_000) }
+}
+
+pub fn Room.watch(mut r: Room, id: u64, on: bool) { let i = r.find(id) ?? return; r.seats[i].watches = on }
+
+/// Whether the film can go on, given who has a picture. Tells everybody when that changes.
+pub fn Room.tick(mut r: Room, now: u64) {
+    if r.film.show == 0 { return }
+    if r.running && r.position(now) >= r.film.duration {
+        r.stop(now)
+        r.wanted = false
+        r.waiting = []
+        r.say_play(now)
+        return
+    }
+    if !r.wanted { return }
+    if r.seats.is_empty() { r.pause(now); return }
+    if r.settle(now) { r.say_play(now) }
+}
+
+priv fn Room.settle(mut r: Room, now: u64) -> bool {
+    if !r.wanted { return false }
+    let late = [s.id for s in r.seats if s.counted && r.seat_may(s, .Wait) && !s.ready]
+    if r.running {
+        if late.is_empty() { return false }
+        r.stop(now)
+        r.waited_from = now
+        r.waiting = move late
+        return true
+    }
+    let anybody = false
+    for s in r.seats { if s.ready { anybody = true } }
+    if !late.is_empty() && !anybody || !late.is_empty() && now.saturating_sub(r.waited_from) < PATIENCE {
+        if late == r.waiting { return false }
+        r.waiting = move late
+        return true
+    }
+    // Everybody has a picture, or has had their time: those left behind catch up on their own.
+    for s in mut r.seats { if !s.ready { s.counted = false } }
+    r.waiting = []
+    r.at = now
+    r.running = true
+    true
+}
+
+/// What piece `n` weighs: larger pictures leave more to pass on without anybody being slow.
+priv fn Room.weight(r: Room, n: u64) -> u64 { if n < r.sizes.len() { std.num.max(r.sizes[n], WEIGHT) } else { WEIGHT } }
+
+/// A friend asks for slices that did not arrive. Mostly the others miss the same ones, stuck with
+/// somebody slow, so this friend passes them on, and who asks for them right after is not sent them too.
+pub fn Room.need(mut r: Room, id: u64, n: u64, parts: Vec<u64>, now: u64) {
+    let i = r.find(id) ?? return
+    if n >= r.sizes.len() || r.sizes[n] == 0 { return }
+    let of = slices_of(r.sizes[n])
+    r.again.retain { a => now < a.at + 1500 }
+    let relay = false
+    if r.gives(i) && r.seats[i].limit == 0 && r.seats[i].share >= 0.5 {
+        for s in r.seats { if r.seats[i].links.contains(s.id) && !s.have.contains(n) { relay = true } }
+    }
+    for part in parts {
+        if part >= of || r.seats[i].urgent.len() >= 2048 { continue }
+        let on_its_way = false
+        for j in r.seats[i].urgent { if j.n == n && j.part == part { on_its_way = true; break } }
+        for k in r.seats[i].done..r.seats[i].jobs.len() {
+            if r.seats[i].jobs[k].n == n && r.seats[i].jobs[k].part == part { on_its_way = true; break }
+        }
+        for a in r.again {
+            if a.n == n && a.part == part && (a.by == id || r.seats[i].links.contains(a.by)) { on_its_way = true; break }
+        }
+        if on_its_way { continue }
+        r.seats[i].urgent.push(Job { n, part, relay })
+        if relay && r.again.len() < 4096 { r.again.push(Again { n, part, by: id, at: now }) }
+    }
+}
+
+/// Shares out the pieces ahead of the film. Each slice goes to one friend, who passes it on to all the
+/// friends it has a line to; whoever it has none to is sent that slice from here.
+pub fn Room.deal(mut r: Room, now: u64) {
+    let first = r.first_piece(now)
+    let end = std.num.min(first + AHEAD, r.sizes.len())
+    r.dealt.retain { n => n + 2 >= first }
+    for n in first..end {
+        if r.sizes[n] == 0 { return }
+        if r.dealt.contains(n) { continue }
+        // One piece at a time, once somebody is about to run out: later pieces are then shared by whoever is here by then.
+        let busy = !r.seats.is_empty()
+        for s in r.seats { if s.waiting_jobs() < 64 { busy = false } }
+        if busy { return }
+        r.deal_piece(n)
+        r.dealt.push(n)
+    }
+}
+
+priv fn Room.deal_piece(mut r: Room, n: u64) {
+    let of = slices_of(r.sizes[n])
+    // A friend with most of a piece still to pass on is given nothing more.
+    let weight = r.weight(n)
+    let friends: Vec<u64> = []
+    for i in 0..r.seats.len() {
+        if r.seats[i].have.contains(n) { continue }
+        if r.seats[i].host {
+            for part in 0..of { r.seats[i].jobs.push(Job { n, part, relay: false }) }
+        } else {
+            friends.push(i)
+        }
+    }
+    let ids = [r.seats[i].id for i in friends]
+    let relays: Vec<u64> = []
+    // How many slices each may be given: a limited upload has to be done with its part in the time the piece plays.
+    let most: Vec<u64> = []
+    for i in friends {
+        if !r.gives(i) { continue }
+        if r.seats[i].behind > weight / 4 * 3 || r.seats[i].waiting_jobs() > of * 2 { continue }
+        let reach: u64 = 0
+        for l in r.seats[i].links { if ids.contains(l) { reach += 1 } }
+        if reach == 0 { continue }
+        relays.push(i)
+        most.push(if r.seats[i].limit == 0 { of } else { r.seats[i].limit * r.film.piece / 8 * 7 / 10 / (reach * SLICE) })
+    }
+    let cost: Vec<f64> = [1.0 / r.seats[i].share for i in relays]
+    let load: Vec<f64> = [0.0 for _ in relays]
+    for part in 0..of {
+        // Whoever would be done with it first.
+        let found: Option<u64> = .None
+        for k in 0..relays.len() {
+            if most[k] == 0 { continue }
+            if found is .Some(b) { if load[k] + cost[k] >= load[b] + cost[b] { continue } }
+            found = .Some(k)
+        }
+        let .Some(best) = found else {
+            for i in friends { r.seats[i].jobs.push(Job { n, part, relay: false }) }
+            continue
+        }
+        load[best] += cost[best]
+        most[best] -= 1
+        let by = relays[best]
+        r.seats[by].jobs.push(Job { n, part, relay: true })
+        for i in friends {
+            if i != by && !r.seats[by].links.contains(r.seats[i].id) { r.seats[i].jobs.push(Job { n, part, relay: false }) }
+        }
+    }
+    // Everybody hears that it is all out, so whoever lacks something knows to ask.
+    for s in mut r.seats { s.jobs.push(Job { n, part: of, relay: false }) }
+}
+
+pub fn Room.is_mark(r: Room, job: Job) -> bool { job.part >= slices_of(r.sizes[job.n]) }
+
+/// The next slice to send, to a seat `open` lets through. The earliest piece goes first, so whoever is
+/// reached only from here is not left behind by the rest; within a piece the seats take turns. `host`
+/// picks which side: the host's own page is not held back by the upload limit.
+pub fn Room.next_job(mut r: Room, host: bool, open: |u64| -> bool) -> Option<(u64, Job)> {
+    let count = r.seats.len()
+    let best: Option<(u64, u64)> = .None
+    for step in 0..count {
+        let i = (r.turn + step) % count
+        if r.seats[i].host != host || !open(r.seats[i].id) { continue }
+        let n = r.seats[i].next_piece() ?? continue
+        if best is .Some((_, least)) { if n >= least { continue } }
+        best = .Some((i, n))
+    }
+    let (i, _) = best?
+    r.turn = (i + 1) % count
+    let job = r.seats[i].take()?
+    .Some((r.seats[i].id, job))
+}
+
+priv fn Seat.next_piece(s: Seat) -> Option<u64> {
+    if !s.urgent.is_empty() { return .Some(s.urgent[0].n) }
+    if s.done < s.jobs.len() { .Some(s.jobs[s.done].n) } else { .None }
+}
+
+priv fn Seat.take(mut s: Seat) -> Option<Job> {
+    if !s.urgent.is_empty() { return .Some(s.urgent.remove(0) ?? return .None) }
+    if s.done >= s.jobs.len() { return .None }
+    let job = s.jobs[s.done]
+    s.done += 1
+    if s.done == s.jobs.len() { s.jobs.clear(); s.done = 0 }
+    .Some(job)
+}

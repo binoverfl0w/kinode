@@ -1,0 +1,19 @@
+namespace kinode
+
+test "the command line is read" {
+    assert read_wish(["a.mkv"])? == Wish { film: "a.mkv" }
+    assert read_wish(["--upload", "20", "a.mkv", "--quality", "2.5", "--port", "9000", "--quiet"])? == Wish { film: "a.mkv", upload: 20.0, quality: 2.5, port: 9000, quiet: true }
+    assert read_wish([])? == Wish {}
+    for bad in ["a b", "a --upload", "a --upload lots", "a --upload nan", "a --port 99999", "a --what 1", "a --turn x"] {
+        assert (try read_wish(bad.split(" "))).is_err()
+    }
+    assert read_wish("a --turn turn:h:3478,me,pa,ss".split(" "))?.turn == "turn:h:3478,me,pa,ss"
+    assert (try read_wish("a --turn stun:h:3478".split(" "))).is_err()
+}
+
+test "servers that help find a line are read" {
+    assert read_helper("turn:h:3478,me,pa,ss") is .Some(t) && t == Relay { urls: "turn:h:3478", username: "me", credential: "pa,ss" }
+    assert read_helper("stun:h:3478") is .Some(t) && t == Relay { urls: "stun:h:3478" }
+    for bad in ["", "stun:", "stun:h,me,pass", "turn:h:3478", "turn:h,me", "http://h", "stun:h\n", "stun:h i"] { assert read_helper(bad) is .None }
+    assert relays([]).is_empty() && relays(Settings {}.helpers).len() == 2
+}

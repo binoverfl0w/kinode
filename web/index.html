@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>kinode</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+
+<main id="lobby">
+  <svg class="poster" viewBox="0 0 600 600" aria-hidden="true">
+    <path class="beam" d="M96 470 640 150V640H520z"/>
+    <circle class="disc" cx="330" cy="250" r="170"/>
+    <path class="bar" d="M-20 520 470 30l44 44L24 564z"/>
+    <g class="lines"><path d="M330 250 470 140M330 250 520 330M330 250 392 452M470 140 520 330M520 330 392 452"/></g>
+    <circle class="node big" cx="330" cy="250" r="44"/><circle class="eye" cx="330" cy="250" r="17"/>
+    <circle class="node" cx="470" cy="140" r="20"/><circle class="node" cx="520" cy="330" r="20"/><circle class="node" cx="392" cy="452" r="20"/>
+  </svg>
+  <form id="door">
+    <h1>kinode</h1>
+    <p id="line">A seat is kept for you.</p>
+    <label for="name">Your name</label>
+    <input id="name" maxlength="24" autocomplete="nickname" autofocus required>
+    <button>Sit down</button>
+  </form>
+</main>
+
+<main id="hall" hidden>
+  <video id="film" playsinline></video>
+  <div id="lines"><div id="said"></div></div>
+  <div id="bill" hidden><img id="back" alt=""><div><h1 id="name-of-film"></h1><p id="part"></p><p id="soon"></p></div></div>
+  <div id="middle"><p id="note" role="status" hidden></p><button id="next" hidden></button></div>
+  <div id="chat"><ol id="talk" aria-live="polite"></ol><form id="write" hidden><input id="words" maxlength="500" aria-label="Message" placeholder="Say something" autocomplete="off"></form></div>
+  <p id="trouble" role="alert" hidden></p>
+  <div id="offer" class="question" role="alert" hidden><span></span><button type="button">Use it</button><button class="quiet" type="button">Keep mine</button></div>
+  <div id="asks" class="question" role="alert" hidden><span></span><button type="button">Pause</button><button class="quiet" type="button">Not now</button></div>
+  <header class="veil">
+    <h2 id="title"></h2>
+    <button id="shelves" class="flat" hidden>Films</button>
+    <button id="invite" hidden>Invite friends</button>
+    <button id="circle-open" aria-expanded="false" aria-controls="circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 18h14z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="5" r="4"/><circle cx="5" cy="18" r="4"/><circle cx="19" cy="18" r="4"/></svg><span id="circle-count">1</span></button>
+  </header>
+  <footer class="veil">
+    <button id="play" class="icon" aria-label="Play" hidden><svg viewBox="0 0 24 24"><path/></svg></button>
+    <span id="now">0:00</span>
+    <div id="track"><i id="ready"></i><i id="held"></i><i id="done"></i><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Place in the film" disabled></div>
+    <span id="length">0:00</span>
+    <button id="mute" class="icon" aria-label="Mute"><svg viewBox="0 0 24 24"><path/></svg></button>
+    <input id="volume" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume">
+    <button id="talk-open" class="icon" aria-label="Chat" aria-keyshortcuts="t" title="Chat (T)"><svg viewBox="0 0 24 24"><path d="M3 4h18v13H11l-5 4v-4H3z"/></svg><span class="key"><kbd>T</kbd> to chat</span></button>
+    <button id="tracks-open" class="icon" aria-label="Subtitles and sound"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 5h20v14H2zM5 11v2h6v-2zM13 11v2h6v-2zM5 15v2h9v-2zM16 15v2h3v-2z"/></svg></button>
+    <button id="full" class="icon" aria-label="Full screen"><svg viewBox="0 0 24 24"><path/></svg></button>
+  </footer>
+  <dialog id="tracks">
+    <div class="columns">
+      <section><h3>Subtitles</h3><p class="hush">Only for you.</p><div id="subs" class="pick" role="group" aria-label="Subtitles"></div>
+        <div id="shift" hidden><button id="sooner" type="button">Sooner</button><span id="shifted">in step</span><button id="later" type="button">Later</button></div>
+        <button id="looks-open" class="quiet" type="button">Change how they look</button></section>
+      <section id="sounds" hidden><h3>Sound</h3><p class="hush">For everybody.</p><div id="audio" class="pick" role="group" aria-label="Sound"></div></section>
+      <section id="sizes" hidden><h3>Picture</h3><p class="hush">For everybody. Smaller is easier on everyone’s upload.</p><div id="quality" class="pick" role="group" aria-label="Picture"></div></section>
+    </div>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <aside id="circle" class="side" aria-label="The room" hidden>
+    <div class="ends"><h3>The room</h3><button id="circle-close" class="quiet" type="button">Close</button></div>
+    <svg id="net" viewBox="-110 -110 220 220" role="img"></svg>
+    <section id="mine" hidden>
+      <h4>You</h4>
+      <div class="ways" role="radiogroup" aria-label="What you do for the others">
+        <label><input type="radio" name="way" value="all"><span><b>Pass the film on</b>You send parts of it to the others, which spares the host.</span></label>
+        <label><input type="radio" name="way" value="take"><span><b>Only receive</b>Friends still send to you. You send nothing to them.</span></label>
+        <label><input type="radio" name="way" value="alone"><span><b>Only from the host</b>No direct lines, so the others do not learn your address.</span></label>
+      </div>
+      <div id="give-limit-row"><label for="give-limit">Pass on at most</label><select id="give-limit"><option value="0">No limit<option value="20000">20 Mbit/s<option value="10000">10 Mbit/s<option value="5000">5 Mbit/s<option value="3000">3 Mbit/s<option value="2000">2 Mbit/s<option value="1000">1 Mbit/s<option value="500">0.5 Mbit/s</select></div>
+      <p id="give-no" class="flag" hidden></p>
+      <p id="my-numbers" class="numbers"></p>
+    </section>
+    <section id="house" hidden>
+      <h4>For everybody</h4>
+      <label class="switch">Friends pass the film on<input id="house-mesh" type="checkbox" role="switch" checked></label>
+      <label class="switch">Friends may pause for everyone<input id="house-pause" type="checkbox" role="switch" checked></label>
+      <label class="switch">Friends may skip for everyone<input id="house-jump" type="checkbox" role="switch"></label>
+      <label class="switch">Lock the room to newcomers<input id="house-lock" type="checkbox" role="switch"></label>
+      <label class="switch">Your upload, at most Mbit/s<input id="house-upload" type="number" min="0.5" max="1000" step="any"></label>
+      <p id="house-load" class="numbers"></p>
+      <p id="house-tight" class="flag" hidden>That is more than your upload limit. Let more friends pass the film on, or pick a smaller picture.</p>
+    </section>
+    <h4>Friends</h4>
+    <p id="nobody" class="hush">Nobody else yet.</p>
+    <ul id="friends"></ul>
+  </aside>
+  <aside id="looks" class="side" aria-label="How subtitles look" hidden>
+    <h3>Subtitles</h3>
+    <p class="hush"><span id="look-for">Only for you.</span> Drag the lines on the film to move them.</p>
+    <div id="look-share" hidden><label class="switch">Suggest this look to the room<input id="look-offer" type="checkbox" role="switch"></label><p class="hush">Friends are asked, and may keep their own.</p></div>
+    <div id="look-whose" class="either" role="group" aria-label="Whose look" hidden><button type="button" value="own">My own</button><button type="button" value="room">The host’s</button></div>
+    <label for="look-font">Font</label>
+    <div class="pair"><select id="look-font"></select><button id="font-gone" class="quiet" type="button" hidden>Remove</button></div>
+    <form id="font-add" class="pair"><input id="font-link" aria-label="Google Fonts link" placeholder="Google Fonts link" autocomplete="off" spellcheck="false"><button>Add</button></form>
+    <p id="font-hint" class="hush" role="status"></p>
+    <div id="look-weight-row"><label for="look-weight">Weight</label><select id="look-weight"></select></div>
+    <label for="look-size">Size</label><input id="look-size" type="range" min="0.5" max="2.5" step="0.05">
+    <label for="look-color">Color</label>
+    <div class="pair"><div id="look-colors" role="group" aria-label="Usual colors"></div><input id="look-color" type="color"></div>
+    <b>Edge</b>
+    <div id="look-edge" class="either" role="group" aria-label="Edge"><button type="button" value="none">None</button><button type="button" value="outline">Outline</button><button type="button" value="shadow">Shadow</button></div>
+    <div id="look-edge-more" class="pair"><input id="look-edge-width" type="range" min="0" max="1" step="0.05" aria-label="Edge thickness"><input id="look-edge-color" type="color" aria-label="Edge color"></div>
+    <label for="look-box-opacity">Background</label>
+    <div class="pair"><input id="look-box-opacity" type="range" min="0" max="1" step="0.02"><input id="look-box" type="color" aria-label="Background color"></div>
+    <label for="look-y">Up and down</label><input id="look-y" type="range" min="0" max="100" step="0.5">
+    <label for="look-x">Left and right</label><input id="look-x" type="range" min="0" max="100" step="0.5">
+    <div class="ends"><button id="looks-close" type="button">Done</button><button id="looks-usual" class="quiet" type="button">Back to usual</button></div>
+  </aside>
+  <section id="library" hidden>
+    <header><button id="mark" class="flat">kinode</button><form id="find"><input id="search" type="search" placeholder="Search films and series" aria-label="Search films and series"></form>
+      <button id="line-up" class="flat" hidden></button><button id="files" class="flat">This computer</button><button id="settings" class="flat">Settings</button><button id="library-close" class="flat">Close</button></header>
+    <div id="shelf"></div>
+  </section>
+  <dialog id="card">
+    <h3>Bring your friends</h3>
+    <p>Send them this link. They watch in their browser.</p>
+    <div class="row"><input id="link" readonly aria-label="Link for friends"><button id="copy" autofocus>Copy</button></div>
+    <p id="hint"></p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+</main>
+</html>

@@ -1,0 +1,41 @@
+namespace kinode
+
+priv fn got(text: str) -> Option<Ask> { if read_head(text) is .Got { ask, .. } { .Some(ask.clone()) } else { .None } }
+
+test "a request's first lines are read" {
+    let ask = got("GET /s/app.js?x=1 HTTP/1.1\r\nHost: Film.Test:8470\r\nOrigin: http://film.test:8470\r\nUpgrade: WebSocket\r\nSec-WebSocket-Key: abc\r\n\r\n") ?? { assert false; return }
+    assert ask == Ask { path: "/s/app.js", host: "film.test:8470", origin: "http://film.test:8470", upgrade: true, key: "abc" }
+    assert own_page(ask)
+}
+
+test "half a request waits, and other things are refused" {
+    assert read_head("") is .More
+    assert read_head("GET / HTTP/1.1\r\nHost: a\r\n") is .More
+    for bad in [
+        "POST / HTTP/1.1\r\n\r\n", "GET / HTTP/1.0\r\n\r\n", "GET http://x/ HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\nnonsense\r\n\r\n", "\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\n", "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ] { assert read_head(bad) is .Bad }
+    let long: Vec<u8> = [65u8 for _ in 0..HEAD_MAX + 1]
+    assert read_head(long) is .Bad
+}
+
+test "any bytes at all are answered, never a crash" (seed: u64, mut random: std.Tape) {
+    let alphabet = "GET /s HTTP/1.1\r\n\r\n:\u{e9}\u{0}"
+    let bytes: Vec<u8> = [alphabet.byte(random.pick(alphabet.len())) for _ in 0..random.pick(200)]
+    let _ = read_head(bytes)
+    let _ = behind_secret(std.bytes.to_str(bytes) ?? "", "s")
+}
+
+test "only the secret opens the door" {
+    assert behind_secret("/abc/app.js", "abc") == .Some("app.js")
+    assert behind_secret("/abc/", "abc") == .Some("")
+    for no in ["/", "/abc", "/abd/", "/ab/c/", "", "/é/"] { assert behind_secret(no, "abc") is .None }
+}
+
+test "other pages and other names are turned away" {
+    let ask = Ask { path: "/", host: "127.0.0.1:8471", origin: "http://evil.example" }
+    assert !own_page(ask)
+    assert !own_page(Ask { path: "/" })
+    assert is_here("127.0.0.1:8471", 8471) && is_here("localhost:8471", 8471)
+    assert !is_here("evil.example:8471", 8471) && !is_here("127.0.0.1", 8471)
+}

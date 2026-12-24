@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>kinode: watch a film together, upload it once</title>
+<meta name="description" content="Play a film from your computer and friends watch along in their browsers. You send it once, in slices, and they share the slices among themselves.">
+<meta name="theme-color" content="#efe6d5">
+<meta property="og:title" content="Watch together. Upload once.">
+<meta property="og:description" content="Play a film from your computer and friends watch along in their browsers. You send it once, in slices, and they share the slices among themselves.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://binoverfl0w.github.io/kinode/">
+<meta property="og:image" content="https://binoverfl0w.github.io/kinode/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="black.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="film.js" defer></script>
+<script src="stage.js" defer></script>
+
+<canvas id="stage" aria-hidden="true"></canvas>
+<main>
+  <p class="name">kinode</p>
+  <h1>Watch <br>together. <br>Upload <br>once.</h1>
+  <p class="lead">Play a film from your computer and friends watch along in their browsers. You send it once, in slices, and they share the slices among themselves.</p>
+  <p class="sum">With <span class="step"><button id="fewer" aria-label="One friend fewer">−</button><output id="count">5</output><button id="more" aria-label="One friend more">+</button></span> <span id="friends">friends</span><br>you upload <b><span id="up">4</span> Mbit/s</b><span id="instead"> instead of 20</span>.</p>
+  <nav id="links"><a class="get" href="https://github.com/binoverfl0w/kinode/releases/latest">Download for Linux</a><a href="https://github.com/binoverfl0w/kinode">Source on GitHub</a></nav>
+  <p class="credits"><i>films from</i> your computer, Stremio addons or a link <i>playback</i> stays in sync <i>subtitles</i> everyone picks their own <i>friends need</i> just a browser <i>version</i> 0.1, still early</p>
+</main>
+<section aria-label="A small film, running on every friend's screen">
+  <div id="seats"></div>
+  <p id="note" role="status">Click a friend to cut their direct lines.</p>
+</section>
+</html>

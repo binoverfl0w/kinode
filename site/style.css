@@ -1,0 +1,59 @@
+@font-face { font-family: Kinky; src: url(medium.woff2) format("woff2"); font-weight: 500; font-display: swap }
+@font-face { font-family: Kinky; src: url(black.woff2) format("woff2"); font-weight: 900; font-display: swap }
+/* One page, never scrolled: all sizes follow --u, which is a hundredth of the largest 16:9 that fits in the window. */
+:root { --bone: #efe6d5; --ink: #12100e; --red: #d5251c; --u: min(1vw, 1.78vh); color-scheme: light }
+* { box-sizing: border-box; margin: 0 }
+html, body { height: 100%; overflow: hidden }
+body { background: linear-gradient(97deg, var(--bone) 42%, var(--red) 42% 42.8%, var(--ink) 42.8%); color: var(--ink); font: 500 max(13px, calc(var(--u) * 1.18))/1.45 Kinky, ui-monospace, monospace }
+#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block }
+:focus-visible { outline: 3px solid var(--red); outline-offset: 3px }
+button { font: inherit; font-weight: 900; color: inherit; border: 0; border-radius: 0; cursor: pointer; touch-action: manipulation }
+
+main { position: fixed; left: 0; top: 0; bottom: 0; width: 36vw; padding: calc(var(--u) * 2.3) 0 calc(var(--u) * 2.2) max(20px, 3.4vw); display: flex; flex-direction: column; align-items: flex-start; pointer-events: none }
+main > * { pointer-events: auto }
+.name { font-weight: 900; font-size: calc(var(--u) * 1.9); letter-spacing: -.03em; line-height: 1 }
+h1 { font-weight: 900; font-size: calc(var(--u) * 5.6); line-height: 1.03; letter-spacing: -.05em; margin: auto 0 calc(var(--u) * 1.8) -.04em; white-space: nowrap }
+.lead { max-width: 56ch; width: 33.5vw; font-size: max(13px, .95em); text-wrap: pretty }
+.sum { margin-top: calc(var(--u) * 1.4); font-weight: 900; font-size: max(15px, calc(var(--u) * 1.6)); line-height: 1.75; white-space: nowrap }
+.sum b { color: var(--red) }
+.step { display: inline-flex; align-items: stretch; border: max(2px, calc(var(--u) * .2)) solid var(--ink); line-height: 1.4; vertical-align: middle }
+.step button { background: var(--ink); color: var(--bone); width: 1.7em; padding: 0 }
+.step button:hover:enabled { background: var(--red) }
+.step button:disabled { opacity: .35; cursor: default }
+.step output { width: 1.8em; text-align: center }
+nav { margin-top: calc(var(--u) * 1.5); display: flex; align-items: center; gap: calc(var(--u) * 1.8); font-weight: 900; white-space: nowrap }
+nav a { color: inherit; text-underline-offset: .3em; text-decoration-thickness: 2px }
+nav a:hover { color: var(--red) }
+nav .get { background: var(--red); color: var(--bone); text-decoration: none; padding: .65em 1.2em; font-size: 1.15em }
+nav .get:hover { background: var(--ink); color: var(--bone) }
+/* As at the foot of a film poster. */
+.credits { margin-top: auto; width: 31vw; font-weight: 900; text-transform: uppercase; font-size: max(11px, calc(var(--u) * 1.02)); line-height: 1.4; letter-spacing: -.02em }
+.credits i { font-style: normal; font-weight: 500; text-transform: none; font-size: .84em; opacity: .75 }
+
+#seats button { position: fixed; background: none }
+/* The device itself turns red, see `pointed` in stage.js. */
+#seats button:focus-visible { outline: 0 }
+#note { position: fixed; left: 44vw; right: 3.4vw; bottom: calc(var(--u) * 2.4); color: var(--bone); text-align: center; text-wrap: balance }
+
+/* Upright, as on a phone: the words above, the show below. */
+@media (max-aspect-ratio: 105/100) {
+  :root { --u: min(2.1vw, 1.12vh) }
+  body { background: linear-gradient(177deg, var(--bone) 53%, var(--red) 53% 54%, var(--ink) 54%); font-size: max(13px, calc(var(--u) * 1.75)) }
+  main { width: auto; right: 0; bottom: auto; padding: calc(var(--u) * 2.6) 5vw 0 }
+  h1 { font-size: min(13vw, 6.6vh); margin: calc(var(--u) * 2) 0 calc(var(--u) * 1.6) -.04em }
+  h1 br:nth-of-type(odd) { display: none }
+  .name { font-size: calc(var(--u) * 3) }
+  .lead, .sum, .credits { width: auto }
+  .lead { max-width: 54ch }
+  .sum { font-size: max(16px, calc(var(--u) * 2.3)) }
+  nav { gap: 18px }
+  .credits { display: none }
+  #note { left: 5vw; right: 5vw; bottom: max(14px, env(safe-area-inset-bottom)); min-height: 2.9em }
+}
+@media (max-aspect-ratio: 105/100) and (max-height: 700px) { .lead { display: none } }
+/* A phone on its side: the least that says it. */
+@media (min-aspect-ratio: 105/100) and (max-height: 480px) {
+  .lead, .credits { display: none }
+  h1 { font-size: calc(var(--u) * 7) ; margin-top: auto }
+  nav { margin-bottom: auto; font-size: 12px }
+}

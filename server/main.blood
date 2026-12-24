@@ -1,0 +1,163 @@
+namespace kinode
+
+priv const HELP: str = """
+kinode                opens your page, where you pick a film from Stremio addons or this computer
+kinode FILM           shows this film to friends, in their browsers
+
+What is not given here is as you last set it on your page.
+
+  --upload MBIT       how much of your upload it may use
+  --quality MBIT      picture quality; every friend uploads about this much too
+  --port N            the port friends reach, to be opened on your router (default 8470)
+  --address HOST      what friends type to reach you, if not your own public address
+  --turn URL,USER,PASSWORD
+                      a TURN server for friends whose networks allow no direct lines
+  --seats N           how many friends at most (default 8)
+  --quiet             does not open your browser
+  --help              says this
+
+"""
+
+@derive(std.Eq, std.Show)
+pub struct Wish { film: str = "", upload: f64 = 0.0, quality: f64 = 0.0, port: u64 = 8470, address: str = "", seats: u64 = 8, turn: str = "", quiet: bool = false }
+
+pub struct BadWish { why: str }
+
+pub fn read_wish(args: Vec<str>) -> Wish fails { BadWish } {
+    let w = Wish {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i]
+        i += 1
+        if word == "--quiet" { w.quiet = true; continue }
+        if !word.starts_with("--") {
+            if !w.film.is_empty() { fail BadWish { why: "one film at a time, please" } }
+            w.film = word.clone()
+            continue
+        }
+        if i >= args.len() { fail BadWish { why: "$word needs a value" } }
+        let value = args[i]
+        i += 1
+        match word {
+            "--upload" => w.upload = number(word, value, 0.5, 10000.0)?
+            "--quality" => w.quality = number(word, value, 0.3, 40.0)?
+            "--port" => w.port = number(word, value, 1.0, 65534.0)?.to_u64()
+            "--seats" => w.seats = number(word, value, 1.0, 30.0)?.to_u64()
+            "--address" => w.address = value.clone()
+            "--turn" => {
+                if !value.starts_with("turn") || read_helper(value) is .None { fail BadWish { why: "--turn is written turn:host:port,user,password" } }
+                w.turn = value.clone()
+            }
+            _ => fail BadWish { why: "$word means nothing to me" }
+        }
+    }
+    w
+}
+
+priv fn number(word: str, value: str, low: f64, high: f64) -> f64 fails { BadWish } {
+    let n = std.num.parse_f64(value) catch { _ => fail BadWish { why: "$word needs a number" } }
+    if !(n >= low && n <= high) { fail BadWish { why: "$word goes from $low to $high" } }
+    n
+}
+
+priv fn secret() -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.hex_str(std.sys.Random.bytes(16)?) }
+
+/// The page's files lie in `web` beside the program.
+priv fn assets() -> Vec<Asset> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let program = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+    let dir = std.path.join(std.path.parent(program) ?? ".", "web")
+    [Asset { name: e.name.clone(), bytes: std.sys.Fs.read("$dir/${e.name}")? } for e in std.sys.Fs.list(dir)? if !e.name.starts_with(".")]
+}
+
+/// A folder for this film's pieces, after clearing away what a crash may have left there.
+priv fn workshop(name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.cache"
+    let all = "$cache/kinode"
+    std.sys.Fs.make_dir_all(all)?
+    for e in std.sys.Fs.list(all)? {
+        let pid = std.num.parse_u64(std.sys.Fs.read_text("$all/${e.name}/pid") ?? "") ?? continue
+        if (try std.sys.Process.kill(pid, 0)).is_err() { std.sys.Fs.remove_tree("$all/${e.name}") ?? () }
+    }
+    let dir = "$all/$name"
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    std.sys.write_text("$dir/pid", "${std.sys.Process.pid()}")?
+    dir
+}
+
+priv fn near() -> Vec<str> needs { std.sys.Net } {
+    [ip.text() for ip in std.sys.Net.local_addrs() ?? [] if !ip.text().starts_with("127.")]
+}
+
+/// What the host set before, with what was asked for this time on top.
+priv fn settings(file: str, wish: Wish) -> Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) ?? "{}"
+    let s = std.json.decode<Settings>(text) catch { _ => Settings {} }
+    if wish.upload > 0.0 { s.upload = (wish.upload * 1000.0).to_u64() }
+    if wish.quality > 0.0 { s.quality = (wish.quality * 1000.0).to_u64() }
+    if !wish.turn.is_empty() && !s.helpers.contains(wish.turn) { s.helpers.push(wish.turn.clone()) }
+    if !wish.address.is_empty() { s.address = wish.address.clone() }
+    s.tidy()
+    s
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if std.os.args().contains("--help") { std.sys.Stdio.write_out(HELP) ?? (); return 0 }
+        let wish = read_wish(std.os.args()) catch { BadWish { why } => {
+            std.sys.Stdio.eprintln("kinode: $why\n$HELP")
+            return 2
+        } }
+        try { run(wish)?; 0 } catch {
+            BadFilm { why } => { std.sys.Stdio.eprintln("kinode: cannot show ${wish.film}: $why"); 1 }
+            std.sys.IoError { kind: .Exists | .Other { code: 98 }, .. } => { std.sys.Stdio.eprintln("kinode: port ${wish.port} or ${wish.port + 1} is taken; choose another with --port"); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("kinode: $path: $kind"); 1 }
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("kinode: no random numbers from the system ($code)"); 1 }
+        }
+    }
+}
+
+priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.os.Errno, BadFilm } {
+    let first: Option<Source> = if wish.film.is_empty() { .None } else { .Some(probe(if is_link(wish.film) { wish.film.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, wish.film) })?) }
+    let any = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0), wish.port.to_u16())
+    let friends = std.sys.Net.listen(any, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move friends)
+    let host = std.sys.Net.listen(std.sys.SocketAddr.localhost((wish.port + 1).to_u16()), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move host)
+    std.sys.Net.set_nonblocking(friends, true)?
+    std.sys.Net.set_nonblocking(host, true)?
+    let bell = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move bell) ?? () }
+
+    let host_secret = secret()?
+    let home = std.sys.Env.var("HOME") ?? "."
+    let config = "${std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"}/kinode"
+    let set = Setup {
+        settings: settings("$config/settings.json", wish)
+        settings_file: "$config/settings.json"
+        home: home.clone()
+        port: wish.port
+        host_port: wish.port + 1
+        secret: secret()?
+        host_secret: host_secret.clone()
+        max_friends: wish.seats
+        dir: workshop(secret()?)?
+        near: near()
+        assets: assets()?
+    }
+    let dir = set.dir.clone()
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let link = "http://127.0.0.1:${wish.port + 1}/$host_secret/"
+    say("\nYour seat:  $link")
+    say("The link for friends is on that page. They must be able to reach port ${wish.port}.")
+    say("Ctrl-C ends the show.\n")
+    if !wish.quiet {
+        let open = std.sys.command("setsid")
+        open.args = ["-f", "xdg-open", link]
+        open.stdout = .Null
+        open.stderr = .Null
+        let _ = try std.sys.Process.run_status(open)
+    }
+    serve(move set, move first, friends, host, bell)?
+}

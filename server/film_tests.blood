@@ -1,0 +1,101 @@
+namespace kinode
+
+test "what ffprobe says becomes a film" {
+    let s = read_probe("/films/The.Big.Night.mkv", "{\"programs\":[],\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"mjpeg\",\"disposition\":{\"attached_pic\":1}},{\"codec_type\":\"video\",\"color_transfer\":\"smpte2084\"},{\"codec_type\":\"audio\",\"channels\":6,\"tags\":{\"language\":\"eng\"}},{\"codec_type\":\"audio\",\"channels\":2,\"disposition\":{\"default\":1}},{\"codec_type\":\"subtitle\",\"codec_name\":\"hdmv_pgs_subtitle\"},{\"codec_type\":\"subtitle\",\"codec_name\":\"subrip\",\"tags\":{\"language\":\"sqi\",\"title\":\"Forced\"}}],\"format\":{\"duration\":\"61.034000\"}}")?
+    assert s.title == "The.Big.Night" && s.duration == 61034 && s.light is .Pq && s.video == 1
+    assert s.audio == [Track { lang: "eng", note: "5.1" }, Track { lang: "", note: "" }] && s.audio_first == 1
+    // The subtitles made of pictures are left out, but counted.
+    assert s.subs == [Track { lang: "sqi", note: "Forced" }] && s.subs_at == [1]
+    assert s.pieces() == 16
+}
+
+test "a title inside the file is used, and a crumb at the end is dropped" {
+    let s = read_probe("x.mp4", "{\"streams\":[{\"codec_type\":\"video\"}],\"format\":{\"duration\":\"60.3\",\"tags\":{\"title\":\"Night\"}}}")?
+    assert s.title == "Night" && s.duration == 60000 && s.pieces() == 15 && s.audio.is_empty()
+}
+
+test "nothing of a link is shown" {
+    let s = read_probe("https://a.test/KEY/film.mkv", "{\"streams\":[{\"codec_type\":\"video\"}],\"format\":{\"duration\":\"60\"}}")?
+    assert !s.title.contains("KEY") && !s.title.contains("film.mkv")
+    assert complaint("x\nhttps://a.test/KEY/film.mkv: 404 Not Found\n") == "the link 404 Not Found"
+}
+
+test "what is no film is refused" {
+    assert (try read_probe("a", "")).is_err()
+    assert (try read_probe("a", "{\"streams\":[{\"codec_type\":\"audio\"}],\"format\":{\"duration\":\"60\"}}")).is_err()
+    assert (try read_probe("a", "{\"streams\":[{\"codec_type\":\"video\"}],\"format\":{\"duration\":\"N/A\"}}")).is_err()
+}
+
+test "the encoder starts where it is told and stops at the end" {
+    let words = encode_words(Source { path: "-a", title: "", duration: 61034, subs: [Track { lang: "", note: "" }], subs_at: [3] }, "/d", 0, 0, 4000, engine("x264"), false)
+    assert words.contains("61.034") && words.contains("file:-a") && !words.contains("apad") && !words.contains("-ss") && words.contains("0:s:3")
+    let late = encode_words(Source { path: "https://a.test/f", headers: ["A: b"], title: "", duration: 61034, audio: [Track { lang: "", note: "" }] }, "/d", 5, 0, 2000, engine("Vulkan"), true)
+    assert late.contains("20.000") && late.contains("41.034") && late.contains("A: b\r\n") && late.contains("$LEVEL,apad")
+    // A link can never make FFmpeg read a file here.
+    for i in 0..late.len() { if late[i] == "-protocol_whitelist" { assert !late[i + 1].contains("file") } }
+}
+
+test "subtitles are taken over cue by cue as they are written" {
+    let (a, at) = new_cues("WEBVTT\n\n00:01.000 --> 00:02.000\none\n\n00:03.000 --> 00:0", 0, false)
+    assert a == "00:01.000 --> 00:02.000\none\n\n"
+    let (b, end) = new_cues("WEBVTT\n\n00:01.000 --> 00:02.000\none\n\n00:03.000 --> 00:04.000\ntwo\n\n", at, false)
+    assert b == "00:03.000 --> 00:04.000\ntwo\n\n"
+    assert new_cues("WEB", 0, false).0 == "" && new_cues("", end, false).0 == ""
+    let all = "WEBVTT\n\n00:01.000 --> 00:02.000\none\n"
+    assert new_cues(all, 0, false).0 == ""
+    let (last, over) = new_cues(all, 0, true)
+    assert last.trim() == "00:01.000 --> 00:02.000\none" && new_cues(all, over, true).0 == ""
+}
+
+test "subtitle files are recognised beside their film" {
+    assert beside("The Night.mkv", "The Night.srt") == .Some(Track { lang: "", note: "" })
+    assert beside("The Night.mkv", "The Night.en.forced.SRT") == .Some(Track { lang: "en", note: "forced" })
+    assert beside("The Night.mkv", "The Nightmare.srt") == .None && beside("a.mkv", "a.txt") == .None && beside("a.srt.mkv", "a.srt") == .None
+}
+
+priv fn engine(name: str) -> Engine {
+    for e in engines(["/dev/dri/renderD128", "/dev/dri/renderD129"]) { if e.name == name { return e.clone() } }
+    Engine { name: "", encoder: [] }
+}
+
+test "the picture is as large as its rate allows, and no larger than the engine manages" {
+    assert size_for(20000, 2160).1 == 2160 && size_for(10000, 2160).1 == 1440 && size_for(20000, 1080).1 == 1080
+    assert size_for(4000, 2160).1 == 1080 && size_for(1200, 2160).1 == 480
+    // A rate for a larger picture is not wasted on a smaller one.
+    assert fitting(20000, 2160) == 20000 && fitting(20000, 1080) == 8000 && fitting(2500, 1080) == 2500
+    assert [s.high for s in sizes(4000, 2160)] == [2160, 1440, 1080, 1080, 720, 480]
+    assert [s.kbits for s in sizes(5000, 1080)] == [8000, 5000, 4000, 2500, 1200]
+}
+
+test "every engine is given what it needs, and software comes last" {
+    let all = engines(["/dev/dri/renderD128", "/dev/dri/renderD129"])
+    assert [e.name.clone() for e in all] == ["Vulkan", "NVENC", "VA-API", "VA-API", "x264", "OpenH264"]
+    let film = Source { path: "/f.mkv", title: "", duration: 61034, light: .Pq }
+    for e in all {
+        let words = encode_words(film, "/d", 0, 0, 20000, e, false)
+        for w in e.encoder { assert words.contains(w) }
+        for w in e.device { assert words.contains(w) && trial_words(e).contains(w) }
+        assert !words.contains("-hwaccel")
+        // HDR at 4K is only for a card that turns it into ordinary colours itself.
+        assert std.text.join(words, " ").contains(if e.placebo { "min(3840," } else { "min(1920," })
+    }
+    assert engine("VA-API").device.contains("vaapi=va:/dev/dri/renderD128") && encode_words(film, "/d", 0, 0, 4000, engine("Vulkan"), true).contains("-hwaccel")
+}
+
+test "a film that cannot be got at is told from a card that cannot do it" {
+    let link = "http://a.test/KEY/x.mkv"
+    // FFmpeg 5, and 6 to 9.
+    assert blames_source("[tcp @ 0x1] Connection to tcp://a.test:80 failed\nhttp://a.test/KEY/x.mkv: Connection refused\n", link)
+    assert blames_source("[in#0 @ 0x1] Error opening input: Server returned 5XX\nError opening input file http://a.test/KEY/x.mkv.\n", link)
+    assert !blames_source("Device creation failed: -542398533.\nFailed to set value 'vulkan=v' for option 'init_hw_device'\n", link)
+    assert !blames_source("[h264_nvenc @ 0x1] Cannot load libcuda.so.1\nError while opening encoder\n", link)
+}
+
+test "old subtitles are read as their language was written" {
+    assert charset_of("rus") == "CP1251" && charset_of("EL") == "CP1253" && charset_of("pl") == "CP1250" && charset_of("zh-TW") == "BIG5" && charset_of("zh-CN") == "GB18030"
+    assert charset_of("pob") == WESTERN && charset_of("") == WESTERN && charset_of("pt_BR") == WESTERN
+    assert subs_words("/a.srt", .Some("CP1251")).contains("CP1251") && !subs_words("/a.srt", .None).contains("-sub_charenc")
+    assert looks_western("Où étais-tu hier ? Ça va être très gênant.") && looks_western("Ku ishe dje, çfarë bëre?") && looks_western("...")
+    // Russian and Greek, read as if they were Western.
+    assert !looks_western("Ãäå òû áûë â÷åðà?") && !looks_western("Ðïý Þóïõí ÷èåò;")
+}

@@ -1,0 +1,422 @@
+/// The film: what is in it, and the FFmpeg commands that turn it into pieces every browser can play.
+namespace kinode
+
+/// How long one piece lasts, in ms.
+pub const PIECE: u64 = 4000
+
+pub struct BadFilm { why: str }
+
+@derive(std.Json)
+priv struct Probed { streams: Vec<ProbedStream> = [], format: ProbedFormat = ProbedFormat {} }
+@derive(std.Json)
+priv struct ProbedStream { codec_type: str = "", codec_name: str = "", color_transfer: str = "", channels: u64 = 0, tags: ProbedTags = ProbedTags {}, side_data_list: Vec<ProbedSide> = [], disposition: ProbedPlace = ProbedPlace {} }
+@derive(std.Json)
+priv struct ProbedSide { dv_profile: u64 = 0 }
+@derive(std.Json)
+priv struct ProbedPlace { attached_pic: u64 = 0, default: u64 = 0 }
+@derive(std.Json)
+priv struct ProbedFormat { duration: str = "", tags: ProbedTags = ProbedTags {} }
+@derive(std.Json)
+priv struct ProbedTags { title: str = "", language: str = "" }
+
+/// How the picture's light is written down, if not the ordinary way.
+@derive(std.Eq, std.Show, Copy)
+pub enum Light { Plain, Pq, Hlg, Dolby }
+
+pub struct Source {
+    /// A file here, or an http(s) link.
+    path: str
+    /// For a link: what to send along, `Name: value`.
+    headers: Vec<str> = []
+    title: str
+    duration: u64
+    /// Which of the video streams is the film; others are covers.
+    video: u64 = 0
+    audio: Vec<Track> = []
+    audio_first: u64 = 0
+    subs: Vec<Track> = []
+    /// Where each of `subs` is among the file's subtitle streams.
+    subs_at: Vec<u64> = []
+    light: Light = .Plain
+}
+
+pub fn Source.pieces(s: Source) -> u64 { (s.duration + PIECE - 1) / PIECE }
+
+pub fn is_link(path: str) -> bool { path.starts_with("http://") || path.starts_with("https://") }
+
+/// Whether `text` could not break out of the one line it belongs in.
+pub fn one_line(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 32 || b == 127 { return false } }
+    true
+}
+
+/// What `ffprobe` said about `path`.
+pub fn read_probe(path: str, said: str) -> Source fails { BadFilm } {
+    let p = std.json.decode<Probed>(said) catch { _ => fail BadFilm { why: "ffprobe could not make sense of it" } }
+    let video: Option<u64> = .None
+    let light: Light = .Plain
+    let audio: Vec<Track> = []
+    let audio_first: Option<u64> = .None
+    let subs: Vec<Track> = []
+    let subs_at: Vec<u64> = []
+    let videos: u64 = 0
+    let texts: u64 = 0
+    for s in p.streams {
+        let lang = if s.tags.language == "und" { "" } else { clean_text(s.tags.language, 12) }
+        let note = clean_text(s.tags.title, 60)
+        if s.codec_type == "video" {
+            if video is .None && s.disposition.attached_pic == 0 {
+                video = .Some(videos)
+                if s.color_transfer == "smpte2084" { light = .Pq }
+                if s.color_transfer == "arib-std-b67" { light = .Hlg }
+                // Only profile 5 looks wrong when shown as ordinary HDR.
+                for d in s.side_data_list { if d.dv_profile == 5 { light = .Dolby } }
+            }
+            videos += 1
+        } else if s.codec_type == "audio" {
+            if s.disposition.default == 1 && audio_first is .None { audio_first = .Some(audio.len()) }
+            if note.is_empty() && s.channels > 2 { note = "${s.channels - 1}.1" }
+            audio.push(Track { lang, note })
+        } else if s.codec_type == "subtitle" {
+            // The others are pictures of letters.
+            if one_of(s.codec_name, "subrip ass ssa mov_text webvtt text") && subs.len() < 40 {
+                subs.push(Track { lang, note })
+                subs_at.push(texts)
+            }
+            texts += 1
+        }
+    }
+    let video = video ?? fail BadFilm { why: "there is no picture in it" }
+    let seconds = std.num.parse_f64(p.format.duration) ?? 0.0
+    if !(seconds >= 1.0 && seconds < 360000.0) { fail BadFilm { why: "its length is unknown or too short" } }
+    let duration = (seconds * 1000.0).to_u64()
+    // A last piece of a few frames is not worth having, and some browsers trip over it.
+    if duration > PIECE && duration % PIECE < 500 { duration -= duration % PIECE }
+    let slash = path.split("/")
+    let file = slash.get(slash.len() - 1) ?? path.clone()
+    let title = clean_text(p.format.tags.title, 200)
+    // A link can hold keys, so nothing of it is shown.
+    if title.is_empty() { title = if is_link(path) { "A film" } else { without_ending(file) } }
+    Source { path: path.clone(), title, duration, video, audio, audio_first: audio_first ?? 0, subs, subs_at, light }
+}
+
+pub fn without_ending(file: str) -> str {
+    let parts = file.split(".")
+    if parts.len() < 2 || parts[0].is_empty() { return file.clone() }
+    let _ = parts.pop() ?? ""
+    std.text.join(parts, ".")
+}
+
+/// How FFmpeg is told where to read. A link may only lead to the web, never to a file here.
+priv fn input_words(path: str, headers: Vec<str>) -> Vec<str> {
+    if !is_link(path) { return ["-protocol_whitelist", "file,crypto,data", "-i", "file:$path"] }
+    let words: Vec<str> = ["-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "20000000"]
+    if !headers.is_empty() { words.append_move(move ["-headers", "${std.text.join(headers, "\r\n")}\r\n"]) }
+    words.append_move(move ["-i", path.clone()])
+    words
+}
+
+pub fn probe_words(path: str, headers: Vec<str>) -> Vec<str> {
+    let words: Vec<str> = ["ffprobe", "-v", "error", "-show_entries", "format=duration:format_tags=title:stream=codec_type,codec_name,color_transfer,channels:stream_tags=language,title:stream_disposition=attached_pic,default:stream_side_data=dv_profile", "-of", "json"]
+    words.append_move(move input_words(path, headers))
+    words
+}
+
+/// Subtitles from a file or link, written to the output as WebVTT. `charset` is for those that are not UTF-8.
+pub fn subs_words(path: str, charset: Option<str>) -> Vec<str> {
+    let words: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error"]
+    if charset is .Some(c) { words.append_move(move ["-sub_charenc", c.clone()]) }
+    words.append_move(move input_words(path, []))
+    words.append_move(move ["-map", "0:s:0", "-f", "webvtt", "-"])
+    words
+}
+
+/// How each language was written before UTF-8, where not in the letters of Western Europe. Serbian is mostly in Latin ones.
+priv const CHARSETS: [(str, str); 13] = [
+    ("CP1250", "pl pol cs cze ces sk slo slk hu hun ro rum ron hr hrv scr sl slv bs bos sr srp scc"),
+    ("CP1251", "ru rus uk ukr be bel bg bul mk mac mkd kk kaz ky kir tg tgk mn mon"),
+    ("CP1253", "el gre ell"),
+    ("CP1254", "tr tur az aze"),
+    ("CP1255", "he heb iw"),
+    ("CP1256", "ar ara fa per fas ur urd"),
+    ("CP1257", "lt lit lv lav et est"),
+    ("CP1258", "vi vie"),
+    ("CP874", "th tha"),
+    ("CP932", "ja jpn"),
+    ("CP949", "ko kor"),
+    ("BIG5", "zht zh-tw zh-hk zh-hant"),
+    ("GB18030", "zh chi zho zhs"),
+]
+/// The letters of Western Europe, for everything else.
+pub const WESTERN: str = "CP1252"
+
+/// What subtitles in `lang` are likely written in when they are not UTF-8.
+pub fn charset_of(lang: str) -> str {
+    let whole = lower(lang).replace("_", "-")
+    // `pt-br` and the like are first looked for as they are.
+    for tag in [whole.clone(), whole.split("-")[0].clone()] {
+        for c in CHARSETS { if one_of(tag, c.1) { return c.0.clone() } }
+    }
+    WESTERN.clone()
+}
+
+/// Whether `text`, read as the letters of Western Europe, looks like any language there: those write mostly plain letters.
+pub fn looks_western(text: str) -> bool {
+    let plain: u64 = 0
+    let other: u64 = 0
+    for c in text.chars() {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { plain += 1 } else if c >= 128 { other += 1 }
+    }
+    other <= plain / 2 + 4
+}
+
+pub fn probe(path: str) -> Source needs { std.sys.Process } fails { BadFilm } {
+    let words = probe_words(path, [])
+    let cmd = std.sys.command(words[0])
+    cmd.args = [words[i].clone() for i in 1..words.len()]
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail BadFilm { why: "ffprobe did not run; is FFmpeg installed?" } }
+    if !(out.status is .Code { code: 0 }) { fail BadFilm { why: last_line(out.stderr) } }
+    read_probe(path, out.stdout)?
+}
+
+pub fn last_line(text: str) -> str {
+    let last = "it gave no reason"
+    for l in text.lines() { if !l.trim().is_empty() { last = l.trim().clone() } }
+    last
+}
+
+/// FFmpeg's last complaint without any link in it, as those can hold keys.
+pub fn complaint(text: str) -> str {
+    let words = [if w.contains("://") { "the link" } else { w.clone() } for w in last_line(text).split(" ")]
+    clean_text(std.text.join(words, " "), 200)
+}
+
+priv fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100}${ms % 100 / 10}${ms % 10}" }
+
+/// Turns HDR into colours an ordinary screen shows as they were meant.
+priv fn light_filter(light: Light) -> str {
+    match light {
+        .Plain => ""
+        .Dolby => ",libplacebo=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:tonemapping=bt.2390:apply_dolbyvision=1"
+        .Pq | .Hlg => {
+            let from = if light is .Pq { "smpte2084" } else { "arib-std-b67" }
+            ",zscale=tin=$from:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=203:p=bt709,format=gbrpf32le,tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:p=bt709:r=tv"
+        }
+    }
+}
+
+/// One way to make the picture. What differs from one kind of card to the next is said in `engines` and nowhere else.
+pub struct Engine {
+    name: str
+    /// Makes the card known to FFmpeg.
+    device: Vec<str> = []
+    /// How the card reads the film too, if it can. Not every film is one it can read.
+    reading: Vec<str> = []
+    /// Whether the card also fits the picture and its colours, with libplacebo. Otherwise the processor does.
+    placebo: bool = false
+    /// The last filter, if the picture has to be handed to the card.
+    hand_over: str = ""
+    encoder: Vec<str>
+    /// The highest picture it keeps up with.
+    tallest: u64 = 2160
+}
+
+/// All ways there are, best first. `nodes` are the cards as VA-API knows them, such as `/dev/dri/renderD128`.
+pub fn engines(nodes: Vec<str>) -> Vec<Engine> {
+    let all: Vec<Engine> = [
+        // Before NVENC, as it does not ask for the newest driver, and does all of the work on the card.
+        Engine {
+            name: "Vulkan", placebo: true, hand_over: "hwupload"
+            device: ["-init_hw_device", "vulkan=v", "-filter_hw_device", "v"]
+            reading: ["-hwaccel", "vulkan", "-hwaccel_output_format", "vulkan"]
+            encoder: ["-c:v", "h264_vulkan", "-profile:v", "high"]
+        },
+        Engine { name: "NVENC", encoder: ["-c:v", "h264_nvenc", "-preset", "p4", "-profile:v", "high", "-forced-idr", "1"] },
+    ]
+    for node in nodes {
+        all.push(Engine {
+            name: "VA-API", hand_over: "format=nv12,hwupload"
+            device: ["-init_hw_device", "vaapi=va:$node", "-filter_hw_device", "va"]
+            encoder: ["-c:v", "h264_vaapi", "-profile:v", "high"]
+        })
+    }
+    all.push(Engine { name: "x264", tallest: 1080, encoder: ["-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high"] })
+    // For FFmpeg without its GPL parts, as Fedora has it.
+    all.push(Engine { name: "OpenH264", tallest: 1080, encoder: ["-c:v", "libopenh264"] })
+    all
+}
+
+/// Turning HDR into ordinary colours is much work for the processor, so then even a fast encoder gets no more than 1080p.
+pub fn Engine.reach(e: Engine, light: Light) -> u64 { if e.placebo || light is .Plain { e.tallest } else { std.num.min(e.tallest, 1080) } }
+
+/// The least kbit/s each size is worth having at, largest first.
+priv const SIZES: [(u64, u64, u64); 5] = [(16000, 3840, 2160), (9500, 2560, 1440), (3000, 1920, 1080), (1800, 1280, 720), (0, 854, 480)]
+/// The rates offered to the host.
+priv const OFFERED: [u64; 6] = [20000, 10000, 8000, 4000, 2500, 1200]
+
+/// How large the picture may be for so many kbit/s, and no higher than `tallest`.
+pub fn size_for(kbits: u64, tallest: u64) -> (u64, u64) {
+    for s in SIZES { if kbits >= s.0 && s.2 <= tallest { return (s.1, s.2) } }
+    (854u64, 480u64)
+}
+
+/// The rate to really use: a rate meant for a larger picture than can be made would only be wasted.
+pub fn fitting(kbits: u64, tallest: u64) -> u64 {
+    if size_for(kbits, u64.MAX).1 <= tallest { return kbits }
+    for k in OFFERED { if size_for(k, u64.MAX).1 <= tallest { return k } }
+    kbits
+}
+
+/// What the host can choose from, the rate in use among it.
+pub fn sizes(using: u64, tallest: u64) -> Vec<Size> {
+    let rates: Vec<u64> = [k for k in OFFERED if size_for(k, u64.MAX).1 <= tallest]
+    if !rates.contains(using) { rates.push(using) }
+    rates.sort()
+    rates.reverse()
+    [Size { kbits: k, high: size_for(k, tallest).1 } for k in rates]
+}
+
+/// The words of all encoders alike: their rate, and a piece's length between key frames.
+priv fn rate_words(kbits: u64) -> Vec<str> {
+    ["-b:v", "${kbits}k", "-maxrate", "${kbits + kbits / 10}k", "-bufsize", "${kbits * 2}k", "-force_key_frames", "expr:gte(t,n_forced*${PIECE / 1000})", "-g", "600"]
+}
+
+priv fn piece_words(dir: str, from: u64) -> Vec<str> {
+    [
+        "-output_ts_offset", seconds(from * PIECE),
+        "-f", "hls", "-hls_time", "${PIECE / 1000}", "-hls_list_size", "0", "-hls_segment_type", "mpegts", "-hls_flags", "temp_file+independent_segments", "-start_number", "$from",
+        "-hls_segment_filename", "$dir/%d.ts", "$dir/list.m3u8",
+    ]
+}
+
+/// Six channels folded into two can add up to more than fits, which crackles. This turns down only such moments.
+priv const LEVEL: str = "aformat=channel_layouts=stereo,alimiter=level=0:limit=0.85:attack=5:release=100:latency=1"
+
+/// What happens to the picture between reading and encoding. `on_card`: it was read there, and never leaves it.
+priv fn picture_words(e: Engine, on_card: bool, light: Light, kbits: u64) -> str {
+    let (wide, high) = size_for(kbits, e.reach(light))
+    let fit = "w='min($wide,iw*sar)':h='min($high,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    // Picture and sound are stretched to the full length, so there are as many pieces as promised.
+    let hold = "tpad=stop=-1:stop_mode=clone"
+    if !e.placebo { return "scale=$fit,setsar=1${light_filter(light)},format=yuv420p,$hold${if e.hand_over.is_empty() { "" } else { "," }}${e.hand_over}" }
+    let placebo = "libplacebo=$fit:reset_sar=1:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:tonemapping=bt.2390:format=nv12"
+    // The card cannot hold the last picture; `filler_words` makes up what that leaves out.
+    if on_card { placebo } else { "$hold,${e.hand_over},$placebo" }
+}
+
+/// Half a second of nothing, to see whether an engine runs here at all.
+pub fn trial_words(e: Engine) -> Vec<str> {
+    let words: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error"]
+    words.append_move(move e.device.clone())
+    words.append_move(move ["-f", "lavfi", "-i", "color=black:s=1280x720:r=24", "-vf", picture_words(e, false, .Plain, 4000), "-frames:v", "12"])
+    words.append_move(move e.encoder.clone())
+    words.append_move(move rate_words(4000))
+    words.append_move(move ["-f", "null", "-"])
+    words
+}
+
+/// The command that writes pieces `from`, `from + 1`, … into `dir`, each complete the moment it has its
+/// name `N.ts`, and the subtitles from there on into `sK.vtt`.
+pub fn encode_words(s: Source, dir: str, from: u64, audio: u64, kbits: u64, e: Engine, on_card: bool) -> Vec<str> {
+    let start = seconds(from * PIECE)
+    let length = seconds(s.duration - std.num.min(from * PIECE, s.duration))
+    let words: Vec<str> = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y"]
+    words.append_move(move e.device.clone())
+    if on_card { words.append_move(move e.reading.clone()) }
+    if from > 0 { words.append_move(move ["-ss", start.clone()]) }
+    if is_link(s.path) { words.append_move(move ["-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "15"]) }
+    words.append_move(move input_words(s.path, s.headers))
+    words.append_move(move ["-map", "0:v:${s.video}", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-t", length.clone(), "-vf", picture_words(e, on_card, s.light, kbits)])
+    words.append_move(move e.encoder.clone())
+    words.append_move(move rate_words(kbits))
+    if audio < s.audio.len() { words.append_move(move ["-map", "0:a:$audio", "-af", "$LEVEL,apad", "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000"]) }
+    words.append_move(move piece_words(dir, from))
+    for k in 0..s.subs_at.len() {
+        words.append_move(move ["-map", "0:s:${s.subs_at[k]}", "-vn", "-an", "-c:s", "webvtt", "-t", length.clone(), "-output_ts_offset", start.clone(), "-flush_packets", "1", "-f", "webvtt", "$dir/s$k.vtt"])
+    }
+    words
+}
+
+/// Whether what FFmpeg said is about not getting at the film, rather than about making the picture: only then it names the film,
+/// or the reading of it.
+pub fn blames_source(said: str, path: str) -> bool { said.contains(path) || said.contains("Error during demuxing") }
+
+/// Black and silent pieces from `from` to the end, for films whose picture stops before they do. `e` is one that needs no card.
+pub fn filler_words(s: Source, dir: str, from: u64, e: Engine) -> Vec<str> {
+    let length = seconds(s.duration - std.num.min(from * PIECE, s.duration))
+    let words: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=640x360:r=24", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v"]
+    if !s.audio.is_empty() { words.append_move(move ["-map", "1:a", "-c:a", "aac"]) }
+    words.append_move(move ["-t", length, "-pix_fmt", "yuv420p"])
+    words.append_move(move e.encoder.clone())
+    words.append_move(move rate_words(500))
+    words.append_move(move piece_words(dir, from))
+    words
+}
+
+/// A program at work, FFmpeg or ffprobe.
+pub linear struct Task { child: std.sys.ReadPipeChild }
+
+/// Its complaints go to the file `errors`.
+pub fn Task.start(words: Vec<str>, errors: str) -> Task needs { std.sys.Process } fails { std.sys.IoError } {
+    let raw: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(w)) for w in words]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .File { path: errors.clone() }, own_group: true, reset_sigpipe: true }
+    Task { child: std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move raw), options)? }
+}
+
+/// Takes in what it wrote to its output, and says whether it still runs.
+pub fn Task.running(mut t: Task, mut said: std.bytes.Bytes) -> bool needs { std.sys.Process } {
+    loop {
+        let n = try t.child.read_within(mut said, 0)
+        match n {
+            .Ok(got) => if got == 0 { return false }
+            .Err(err) => return err.kind is .TimedOut
+        }
+        // Subtitles and descriptions are never this large.
+        if said.len() > 8_000_000 { return false }
+    }
+}
+
+/// Ends it if need be, and says whether it had finished well.
+pub fn Task.end(move t: Task, kill: bool) -> bool needs { std.sys.Process } {
+    let Task { child } = move t
+    if kill { std.sys.ReadPipeChild.abort(move child); return false }
+    let exit = std.sys.ReadPipeChild.close(move child) catch { _ => return false }
+    exit is .Code { code: 0 }
+}
+
+/// Everything after `from` in a growing WebVTT file that is whole, without the first line, and where that ends.
+/// FFmpeg ends a cue with an empty line only once the next one comes, so the last is whole when the file is `over`.
+pub fn new_cues(text: str, from: u64, over: bool) -> (str, u64) {
+    if over && text.ends_with("\n") { return new_cues("$text\n\n", from, false) }
+    if from > text.len() { return ("", from) }
+    let rest = text[from..text.len()]
+    let end = rest.rfind("\n\n") ?? return ("", from)
+    let whole = rest[0..end + 2]
+    let shown = if whole.starts_with("WEBVTT") { whole[(whole.find("\n\n") ?? 0) + 2..whole.len()].clone() } else { whole.clone() }
+    (shown, from + end + 2)
+}
+
+/// The language in the name of a subtitle file lying beside a film: `Film.en.srt` beside `Film.mkv`.
+pub fn beside(film: str, file: str) -> Option<Track> {
+    let stem = without_ending(film)
+    let parts = file.split(".")
+    if parts.len() < 2 || !file.starts_with(stem) || !one_of(lower(parts[parts.len() - 1]), "srt ass ssa vtt") { return .None }
+    let middle = without_ending(file)
+    if middle.len() < stem.len() { return .None }
+    let rest = middle[stem.len()..middle.len()].clone()
+    if !rest.is_empty() && !rest.starts_with(".") && !rest.starts_with("_") && !rest.starts_with("-") { return .None }
+    let words = rest.replace("_", ".").replace("-", ".").split(".")
+    words.retain { w => !w.is_empty() }
+    let lang = ""
+    if words.len() > 0 { if words[0].len() == 2 || words[0].len() == 3 { lang = lower(words[0]) } }
+    let note = std.text.join([words[i].clone() for i in (if lang.is_empty() { 0u64 } else { 1u64 })..words.len()], " ")
+    .Some(Track { lang, note: clean_text(note, 60) })
+}
+
+priv fn one_of(word: str, words: str) -> bool { words.split(" ").contains(word) }
+
+pub fn is_film(file: str) -> bool {
+    let parts = file.split(".")
+    parts.len() > 1 && one_of(lower(parts[parts.len() - 1]), "mkv mp4 m4v avi mov webm ts m2ts wmv mpg mpeg flv ogv")
+}

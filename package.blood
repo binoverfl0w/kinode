@@ -1,0 +1,13 @@
+/// A film night from one computer: it plays the film out to friends' browsers, which pass it on to each other.
+Package {
+    name: "kinode"
+    version: "0.1.0"
+    entry: "kinode.main"
+    // Only for WebSocket handshakes and frames; the server itself is `server/serve.blood`.
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

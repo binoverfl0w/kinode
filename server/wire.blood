@@ -1,0 +1,232 @@
+/// What the page and this program say to each other, as JSON. `PROTOCOL.md` explains it.
+namespace kinode
+
+/// What somebody may do, or in `Wait` what is done for them. The room has a set of these for everybody, and the host can decide
+/// otherwise about one. Who sits at the host's computer has them all.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub enum Right {
+    /// Pass slices on to the others.
+    Pass,
+    /// The film waits for them.
+    Wait,
+    /// Pause the film, and go on after a pause.
+    Pause,
+    /// Jump to another place in it.
+    Jump,
+    /// Run the show with the host: begin, pause and jump, sound and size, put on what is next, take it off. Never what is private
+    /// on the host's computer: files, addons, settings; nor who is in the room.
+    Run,
+}
+
+/// From a page. Anything else, or anything malformed, ends the connection.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(tag: "t", rename_all: "camelCase")
+pub enum Said {
+    /// Takes a seat. First, and once. `key` is this page's own secret: coming back with it, it takes over its old seat.
+    Hello { name: str, key: str = "" },
+    /// How this viewer is doing. `have`: whole pieces held. `links`: seats it can pass slices to.
+    /// `behind`: bytes it still has to pass on. `epoch`: the jump this is about.
+    /// `gauge` is only for others to look at.
+    State { epoch: u64, have: Vec<u64> = [], links: Vec<u64> = [], ready: bool = false, behind: u64 = 0, gauge: Gauge = Gauge {} },
+    /// What this viewer is willing to do for the others: pass slices on, at most `limit` kbit/s of them if that is
+    /// not 0; and have direct lines to them at all.
+    Sharing { gives: bool, lines: bool, limit: u64 = 0 },
+    /// Wants to see everybody's gauges, or no longer.
+    Watch { on: bool },
+    /// The host decides about one right, of one friend or, with an `id` of 0, of all about whom nothing else was decided.
+    Grant { id: u64 = 0, right: Right, on: bool },
+    /// How the host suggests subtitles should look, for the pages to make sense of; empty takes it back.
+    Dress { look: str },
+    /// The host shows somebody out.
+    Remove { id: u64 },
+    /// The host decides for all: whether there are lines between friends at all, and whether anybody new is let in.
+    House { mesh: bool, locked: bool },
+    /// Slices of piece `n` that neither this program nor a friend delivered in time.
+    Need { n: u64, parts: Vec<u64> },
+    /// For another page, to set up their direct line. Never looked into here.
+    Signal { to: u64, data: str },
+    /// To compare clocks.
+    Ping { c: f64 },
+    /// The buttons, for who has the right. From who may not pause, it asks those who run the show to.
+    Play,
+    Pause,
+    Seek { pos: u64 },
+    /// What a viewer writes to the others.
+    Chat { text: str },
+    /// Wants subtitle track `n`, counted from 1; 0 wants none.
+    Subs { n: u64 },
+    /// The host puts a film on: a file here or a link. The rest is what the page knows about it.
+    Open { src: str, title: str = "", poster: str = "", back: str = "", headers: Vec<str> = [] },
+    /// More subtitles for the film that is on.
+    Links { links: Vec<SubLink> },
+    /// Takes the film off.
+    Stop,
+    /// Another sound track.
+    Audio { n: u64 },
+    /// Another rate, and with it another size of picture.
+    Quality { kbits: u64 },
+    /// The host's page tells what it would put on next, by name. How to get at it stays there.
+    Queue { names: Vec<str> },
+    /// Puts on the first of these. The host's page is asked to.
+    Next,
+    Settings { settings: Settings },
+    /// What films lie in a folder.
+    Look { dir: str },
+}
+
+/// Who may say something at all.
+@derive(std.Eq, std.Show)
+pub enum Gate { Anyone, Friend, Host, With { right: Right } }
+
+/// From who is not at the host's computer, what is for the host alone ends the connection: no page of ours sends it. A right may have
+/// been taken back a moment ago, so what needs one is only passed over. `Pause` is for anyone, as it may be a question.
+pub fn Said.gate(s: Said) -> Gate {
+    match s {
+        .Hello { .. } | .State { .. } | .Watch { .. } | .Need { .. } | .Signal { .. } | .Ping { .. } | .Play | .Pause | .Chat { .. } | .Subs { .. } => .Anyone
+        .Sharing { .. } => .Friend
+        .Seek { .. } => .With { right: .Jump }
+        .Stop | .Audio { .. } | .Quality { .. } | .Next => .With { right: .Run }
+        .Grant { .. } | .House { .. } | .Remove { .. } | .Dress { .. } | .Open { .. } | .Links { .. } | .Queue { .. } | .Settings { .. } | .Look { .. } => .Host
+    }
+}
+
+/// To a page.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(tag: "t", rename_all: "camelCase")
+pub enum Tell {
+    Welcome { id: u64, host: bool, film: FilmCard, seats: Vec<SeatCard>, play: PlayCard, dealt: Vec<Dealt>, relays: Vec<Relay>, invite: Option<Invite>, mesh: bool, locked: bool, rights: Vec<Right>, look: str, queue: Vec<str> },
+    Seats { seats: Vec<SeatCard> },
+    House { mesh: bool, locked: bool, rights: Vec<Right> },
+    /// The rate in use, and the ones there are to choose from on the host's computer.
+    Picture { kbits: u64, sizes: Vec<Size> },
+    Queue { names: Vec<str> },
+    /// For the host's page: somebody wants the first of its queue.
+    Next,
+    Dress { look: str },
+    /// For those who run the show: this friend would like a pause.
+    Asks { from: u64 },
+    /// Everybody's gauges, about once a second, for who watches them.
+    Gauges { gauges: Vec<Gauge> },
+    /// The host showed this one out: no more lines to them.
+    Gone { id: u64 },
+    Play { play: PlayCard },
+    Dealt { n: u64, of: u64 },
+    /// Another film, or the same with other sound or picture: nothing of the old one is of use.
+    Film { film: FilmCard, play: PlayCard },
+    /// The film's subtitle tracks, when there are more.
+    Tracks { subs: Vec<Track> },
+    /// Some of subtitle track `n`, as WebVTT without its first line.
+    Cues { n: u64, text: str },
+    Chat { from: u64, text: str },
+    Signal { from: u64, data: str },
+    Pong { c: f64, s: u64 },
+    /// For the host: these pieces are encoded, up to but not including `to`.
+    Encoded { from: u64, to: u64 },
+    /// For the host: kbit/s going to friends.
+    Load { sent: u64 },
+    /// For the host: why something did not work.
+    Trouble { why: str },
+    Settings { settings: Settings },
+    Files { dir: str, up: str, dirs: Vec<str>, films: Vec<str> },
+    /// For the host: the film that is on is `film` in this folder, among these.
+    Folder { dir: str, film: str, films: Vec<str> },
+    /// Why there is no seat, or no film any more.
+    Sorry { why: str },
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Track { lang: str, note: str }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SubLink { lang: str, note: str = "", url: str }
+
+/// A size the picture can have, `high` rows, and the rate that takes.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Size { kbits: u64, high: u64 }
+
+/// What is on. `show` is 0 when nothing is; with a title, that film is being opened. `take` changes
+/// whenever the pieces do.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FilmCard { show: u64 = 0, take: u64 = 0, title: str = "", poster: str = "", back: str = "", duration: u64 = 0, piece: u64 = 4000, pieces: u64 = 0, audio: Vec<Track> = [], audio_on: u64 = 0, subs: Vec<Track> = [] }
+
+/// What the host set, kept from one evening to the next. Rates in kbit/s. The addons' links may hold
+/// the keys to paid services, so they go to nobody but the host. `helpers` are STUN servers, as `stun:host:port`, which tell
+/// browsers their own address, and TURN servers, as `turn:host:port,user,password`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Settings { addons: Vec<str> = ["https://v3-cinemeta.strem.io/manifest.json", "https://opensubtitles-v3.strem.io/manifest.json"], upload: u64 = 12000, quality: u64 = 4000, helpers: Vec<str> = ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"], address: str = "" }
+
+/// `who` stays the same when somebody comes back, `id` does not. `gives`, `lines` and `limit` are their own wishes.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SeatCard { id: u64, name: str, host: bool, ready: bool, links: Vec<u64>, gives: bool, lines: bool, limit: u64, who: u64, rights: Vec<Right> }
+
+/// How a viewer is doing, by their own page's account: ms of film ready to play, kbit/s that come from the host and
+/// from friends and that it passes on, and ms to the host and back.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct Gauge { id: u64 = 0, ahead: u64 = 0, host: u64 = 0, friends: u64 = 0, passed: u64 = 0, trip: u64 = 0 }
+
+/// Where the film is: at `pos` when this program's clock said `at`, and moving on if `running`.
+/// `wanted` without `running` means the room waits for the seats in `waiting`. `by` is who paused, or 0.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PlayCard { epoch: u64, wanted: bool, running: bool, pos: u64, at: u64, waiting: Vec<u64>, by: u64 }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Dealt { n: u64, of: u64 }
+
+/// What the host's page needs to write the link for friends. `address` is empty when it has to find out itself.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Invite { address: str, port: u64, path: str, near: Vec<str> }
+
+/// A STUN or TURN server, as browsers want it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Relay { urls: str, username: str = "", credential: str = "" }
+
+/// Room for one slice's picture and sound. A WebRTC message much larger than this is not safe in every browser.
+pub const SLICE: u64 = 16000
+
+/// A slice's own header: piece, slice, how many slices, whether to pass it on, and the take it belongs to.
+pub const HEAD: u64 = 14
+
+pub fn slices_of(bytes: u64) -> u64 { (bytes + SLICE - 1) / SLICE }
+
+/// Appends slice `part` of `piece` number `n` to `out`, inside a WebSocket frame.
+pub fn put_slice(mut out: std.bytes.Bytes, piece: [u8], n: u64, part: u64, relay: bool, take: u64) requires part * SLICE < piece.len {
+    let from = part * SLICE
+    let to = std.num.min(from + SLICE, piece.len)
+    let size = HEAD + to - from
+    out.push_byte(0x82)
+    if size < 126 {
+        out.push_byte(size.to_u8())
+    } else {
+        out.push_byte(126)
+        out.push_u16_be(size.to_u16())
+    }
+    out.push_u32_be(n.to_u32())
+    out.push_u32_be(part.to_u32())
+    out.push_u32_be(slices_of(piece.len).to_u32())
+    out.push_byte(if relay { 1 } else { 0 })
+    out.push_byte((take % 256).to_u8())
+    out.push_bytes(piece[from..to])
+}
+
+/// A name fit to show: no control characters, no more than 24 letters, and never empty.
+pub fn clean_name(raw: str) -> str {
+    let out = clean_text(raw, 24)
+    if out.is_empty() { "Someone" } else { out }
+}
+
+/// Text fit to show on one line, of at most `most` letters.
+pub fn clean_text(raw: str, most: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in raw.trim().chars() {
+        if count == most { break }
+        // Control characters, and those that turn text around or hide in it. U+200D holds emoji together.
+        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x200f && c != 0x200d) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { continue }
+        let one = std.bytes.Bytes.new()
+        let _ = one.push_scalar(c)
+        out.push(one.to_str() ?? "")
+        count += 1
+    }
+    out.trim().clone()
+}

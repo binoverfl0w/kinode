@@ -1,0 +1,598 @@
+/// The film on show: FFmpeg making its pieces where they are needed, its subtitles, and putting on another.
+/// Everything here runs a little at a time, as the server's one loop waits for it.
+namespace kinode
+
+/// How many pieces ahead of the encoder it is worth waiting for it, rather than starting it anew.
+priv const NEAR: u64 = 6
+/// How long a film or its subtitles may take to open, in ms.
+priv const OPENING: u64 = 45000
+
+/// How long an engine may take to show that it runs, in ms.
+priv const TRYING: u64 = 10000
+/// How many subtitle tracks are fetched at the same time.
+priv const FETCHING: u64 = 4
+
+/// What a program was started for, besides encoding the film.
+@derive(std.Eq, Copy)
+pub enum Purpose {
+    /// Whether engine number `n` of those to try runs here.
+    Trial { n: u64 },
+    /// What is in the film that was asked for.
+    Probe,
+    Subs { strip: u64 },
+}
+
+/// A program that ends by itself, and what it said so far.
+pub linear struct Errand { purpose: Purpose, task: Task, heard: std.bytes.Bytes, since: u64 }
+
+priv fn Errand.stop(move e: Errand) needs { std.sys.Process } {
+    let Errand { purpose: _, task, heard: _, since: _ } = move e
+    let _ = task.end(true)
+}
+
+/// The programs at work.
+pub linear struct Crew { encoder: Option<Task>, errands: Vec<Errand> }
+
+pub fn Crew.idle() -> Crew { Crew { encoder: .None, errands: Vec.new_linear<Errand>() } }
+
+/// Puts `t` in place of whatever encodes now.
+priv fn Crew.set_encoder(mut c: Crew, move t: Task) needs { std.sys.Process } {
+    let old = std.mem.replace(mut c.encoder, .Some(move t))
+    match move old { .Some(o) => { let _ = o.end(true) }, .None => {} }
+}
+
+pub fn Crew.stop_encoder(mut c: Crew) needs { std.sys.Process } {
+    let old = std.mem.replace(mut c.encoder, .None)
+    match move old { .Some(t) => { let _ = t.end(true) }, .None => {} }
+}
+
+/// Stops what was done for a film. The trials go on, they are for all films.
+pub fn Crew.stop_errands(mut c: Crew) needs { std.sys.Process } {
+    for e in move std.mem.replace(mut c.errands, Vec.new_linear<Errand>()) {
+        if e.purpose is .Trial { .. } { c.errands.push_linear(move e) } else { e.stop() }
+    }
+}
+
+pub fn Crew.dismiss(move c: Crew) needs { std.sys.Process } {
+    let Crew { encoder, errands } = move c
+    match move encoder { .Some(t) => { let _ = t.end(true) }, .None => {} }
+    for e in move errands { e.stop() }
+}
+
+/// Sends a program on an errand. False: it did not even start.
+priv fn Crew.send(mut c: Crew, purpose: Purpose, words: Vec<str>, errors: str, now: u64) -> bool needs { std.sys.Process } {
+    let task = try Task.start(words, errors)
+    match move task {
+        .Ok(t) => { c.errands.push_linear(Errand { purpose, task: move t, heard: std.bytes.Bytes.new(), since: now }); true }
+        .Err(_) => false
+    }
+}
+
+priv fn Purpose.patience(p: Purpose) -> u64 { if p is .Trial { .. } { TRYING } else { OPENING } }
+
+/// How an errand ended.
+pub struct Outcome { purpose: Purpose, ok: bool, late: bool, heard: str }
+
+/// Hears from everybody on an errand, and gives back those that ended.
+priv fn Crew.hear(mut c: Crew, now: u64) -> Vec<Outcome> needs { std.sys.Process } {
+    let over: Vec<Outcome> = []
+    for e in move std.mem.replace(mut c.errands, Vec.new_linear<Errand>()) {
+        let running = e.task.running(mut e.heard)
+        let late = now > e.since + e.purpose.patience()
+        if running && !late { c.errands.push_linear(move e); continue }
+        let Errand { purpose, task, heard, since: _ } = move e
+        let ok = task.end(running)
+        over.push(Outcome { purpose, ok, late: running, heard: std.text.from_utf8_lossy(heard) })
+    }
+    over
+}
+
+/// A film the host asked for.
+pub struct Opening { src: str, title: str, poster: str, back: str, headers: Vec<str> }
+
+/// `Asked` waits to be fetched, `Odd` to be fetched again as it is not UTF-8, and `Coming` is being fetched.
+@derive(std.Eq, Copy)
+pub enum Fetched { No, Asked, Odd, Coming, Yes }
+
+/// One subtitle track.
+pub struct Strip {
+    /// Its file or link; empty for one inside the film, which is number `k` of those.
+    from: str
+    k: u64
+    text: str = ""
+    fetched: Fetched = .No
+    /// Whether it was last fetched as something else than UTF-8.
+    odd: bool = false
+    /// How far each run's file was read.
+    read: Vec<u64> = []
+}
+
+pub struct Stand {
+    source: Option<Source> = .None
+    shows: u64 = 0
+    takes: u64 = 0
+    audio: u64 = 0
+    strips: Vec<Strip> = []
+    /// The encoder's runs of this take, by number; each has its folder.
+    runs: Vec<u64> = []
+    last_run: u64 = 0
+    /// The run at work makes the pieces from `from` on, and `next` is the one it is at.
+    from: u64 = 0
+    next: u64 = 0
+    /// Which run made each piece.
+    made: Vec<u64> = []
+    failures: u64 = 0
+    /// The engines that run here, best first, none before the best is known. `trials` are all that are tried, `ran` how that went.
+    engines: Vec<Engine> = []
+    trials: Vec<Engine> = []
+    ran: Vec<Option<bool>> = []
+    /// Which of the `ways` is used for this film.
+    way: u64 = 0
+    /// Only the very end is missing, and it has no picture of its own.
+    filler: bool = false
+    retry_at: u64 = 0
+    opening: Option<Opening> = .None
+    cues_at: u64 = 0
+}
+
+/// A picture's address, if it is one that may be shown.
+pub fn picture(url: str) -> str { if url.starts_with("https://") && url.len() < 2000 && one_line(url) { url.clone() } else { "" } }
+
+pub fn Settings.tidy(mut s: Settings) {
+    s.upload = std.num.min(std.num.max(s.upload, 500), 1_000_000)
+    s.quality = std.num.min(std.num.max(s.quality, 300), 40_000)
+    s.addons.retain { a => is_link(a) && a.len() < 16000 && one_line(a) }
+    s.addons.truncate(60)
+    s.helpers = [h.trim().clone() for h in s.helpers]
+    s.helpers.retain { h => read_helper(h) is .Some(_) }
+    s.helpers.truncate(12)
+    s.address = clean_text(s.address, 200)
+}
+
+pub fn Server.piece_path(s: Server, n: u64) -> str {
+    let run = if n < s.stage.made.len() { s.stage.made[n] } else { 0 }
+    "${s.set.dir}/r$run/$n.ts"
+}
+
+pub fn Server.tell_encoded(mut s: Server) {
+    let from = s.stage.from
+    let to = s.stage.next
+    if s.room.film.show != 0 { s.tell_host(.Encoded { from, to }) }
+}
+
+// Putting films on and taking them off
+
+/// Asks what is in the film; `mind_chores` hears the answer.
+pub fn Server.open(mut s: Server, mut crew: Crew, move o: Opening, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    let title = if o.title.is_empty() { "A film" } else { o.title.clone() }
+    s.take_off(mut crew, FilmCard { title, poster: o.poster.clone(), back: o.back.clone() }, now)
+    if o.headers.len() > 20 { o.headers.truncate(20) }
+    o.headers.retain { h => one_line(h) }
+    let ok = (is_link(o.src) || o.src.starts_with("/")) && one_line(o.src)
+    if ok {
+        ok = crew.send(.Probe, probe_words(o.src, o.headers), "${s.set.dir}/probe.txt", now)
+    }
+    if !ok { s.no_film("ffprobe did not run, or this is neither a file nor a link.", now); return }
+    s.stage.opening = .Some(move o)
+}
+
+priv fn Server.no_film(mut s: Server, why: str, now: u64) {
+    s.stage.opening = .None
+    s.room.put_on(FilmCard {}, now)
+    s.tell_host(.Trouble { why: "The film did not open: $why" })
+}
+
+pub fn Server.take_off(mut s: Server, mut crew: Crew, move card: FilmCard, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    crew.stop_errands()
+    s.forget_pieces(mut crew)
+    s.stage.opening = .None
+    s.stage.source = .None
+    s.stage.strips = []
+    s.room.put_on(move card, now)
+}
+
+/// Stops the encoder and clears away all it made.
+priv fn Server.forget_pieces(mut s: Server, mut crew: Crew) needs { std.sys.Fs, std.sys.Process } {
+    crew.stop_encoder()
+    for r in s.stage.runs { std.sys.Fs.remove_tree("${s.set.dir}/r$r") ?? () }
+    s.stage.runs = []
+    s.stage.made = []
+    s.stage.from = 0
+    s.stage.next = 0
+    s.stage.failures = 0
+    s.stage.retry_at = 0
+    s.stage.filler = false
+    s.shelf = []
+    for i in 0..s.stage.strips.len() { s.stage.strips[i].read = [] }
+}
+
+/// The film is known and goes on. Its first pieces follow with the next look at the encoder.
+pub fn Server.put_film(mut s: Server, move source: Source, poster: str, back: str, now: u64) needs { std.sys.Fs } {
+    s.stage.shows += 1
+    s.stage.takes += 1
+    s.stage.audio = source.audio_first
+    s.stage.way = 0
+    s.stage.strips = [Strip { from: "", k } for k in 0..source.subs.len()]
+    let subs: Vec<Track> = [t.clone() for t in source.subs]
+    if !is_link(source.path) {
+        let dir = std.path.parent(source.path) ?? "."
+        let bits = source.path.split("/")
+        let film = bits[bits.len() - 1]
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if beside(film, e.name) is .Some(t) {
+                if s.stage.strips.len() < 60 {
+                    subs.push(t.clone())
+                    s.stage.strips.push(Strip { from: "$dir/${e.name}", k: 0 })
+                }
+            }
+        }
+    }
+    let card = FilmCard { show: s.stage.shows, take: s.stage.takes, title: source.title.clone(), poster: poster.clone(), back: back.clone(), duration: source.duration, piece: PIECE, pieces: source.pieces(), audio: source.audio.clone(), audio_on: source.audio_first, subs }
+    s.stage.made = [0u64 for _ in 0..source.pieces()]
+    s.stage.source = .Some(move source)
+    s.room.put_on(move card, now)
+    s.tell_picture()
+    s.tell_folder()
+}
+
+/// Where the film lies and what lies beside it, so the host's page knows what may come after it.
+pub fn Server.tell_folder(mut s: Server) needs { std.sys.Fs } {
+    let path = if s.stage.source is .Some(source) { source.path.clone() } else { return }
+    if is_link(path) || !path.starts_with("/") { return }
+    let dir = std.path.parent(path) ?? "/"
+    let bits = path.split("/")
+    let film = bits[bits.len() - 1].clone()
+    let films: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { if is_film(e.name) && !e.name.starts_with(".") && films.len() < 2000 { films.push(e.name.clone()) } }
+    s.tell_host(.Folder { dir, film, films })
+}
+
+/// The same film from here on in other pieces.
+priv fn Server.retake(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    if s.room.film.show == 0 { return }
+    s.forget_pieces(mut crew)
+    s.stage.made = [0u64 for _ in 0..s.room.film.pieces]
+    s.stage.takes += 1
+    s.room.film.audio_on = s.stage.audio
+    s.room.retake(s.stage.takes, now)
+}
+
+pub fn Server.set_audio(mut s: Server, mut crew: Crew, n: u64, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    if n >= s.room.film.audio.len() || n == s.stage.audio { return }
+    s.stage.audio = n
+    s.retake(mut crew, now)
+}
+
+pub fn Server.set_quality(mut s: Server, mut crew: Crew, kbits: u64, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    let new = s.set.settings.clone()
+    new.quality = kbits
+    s.set_settings(mut crew, move new, now)
+}
+
+pub fn Server.set_settings(mut s: Server, mut crew: Crew, move new: Settings, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    let wrong = [h.trim().clone() for h in new.helpers if !h.trim().is_empty() && read_helper(h.trim()) is .None]
+    new.tidy()
+    let before = s.quality()
+    s.set.settings = new.clone()
+    s.room.relays = relays(new.helpers)
+    let ok = try {
+        let dir = std.path.parent(s.set.settings_file) ?? "."
+        std.sys.Fs.make_dir_all(dir)?
+        // For nobody else on this computer to read: the addons' links may hold keys.
+        let f = std.sys.AtomicFile.create(s.set.settings_file, 0o600)?
+        try { f.write_all(std.bytes.of_str(std.json.encode<Settings>(new)))? } catch { e => { f.abort(); fail e } }
+        f.commit()?
+        true
+    } catch { _ => false }
+    if !ok { s.tell_host(.Trouble { why: "The settings hold for now, but could not be saved to ${s.set.settings_file}." }) }
+    if !wrong.is_empty() { s.tell_host(.Trouble { why: "A STUN server is written stun:host:port, a TURN server turn:host:port,user,password." }) }
+    s.tell_host(.Settings { settings: new.clone() })
+    s.tell_picture()
+    if s.quality() != before { s.retake(mut crew, now) }
+}
+
+/// The films in a folder, for the host's page.
+pub fn Server.look(mut s: Server, id: u64, asked: str) needs { std.sys.Fs } {
+    let dir = asked.clone()
+    if dir.is_empty() || !dir.starts_with("/") {
+        dir = "${s.set.home}/Videos"
+        if (try std.sys.Fs.list(dir)).is_err() { dir = s.set.home.clone() }
+    }
+    let dirs: Vec<str> = []
+    let films: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.starts_with(".") || films.len() + dirs.len() >= 2000 { continue }
+        if is_film(e.name) { films.push(e.name.clone()) }
+        else if (try std.sys.Fs.list("$dir/${e.name}")).is_ok() { dirs.push(e.name.clone()) }
+    }
+    dirs.sort()
+    films.sort()
+    let up = std.path.parent(dir) ?? ""
+    s.room.tell(id, .Files { dir, up, dirs, films })
+}
+
+// The encoder
+
+/// Tries every engine there is, all at once: that is over before anybody has picked a film.
+pub fn Server.try_engines(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let nodes = ["/dev/dri/${e.name}" for e in std.sys.Fs.list("/dev/dri") ?? [] if e.name.starts_with("renderD")]
+    nodes.sort()
+    s.stage.trials = engines(nodes)
+    s.stage.ran = [.None for _ in s.stage.trials]
+    for n in 0..s.stage.trials.len() {
+        if !crew.send(.Trial { n }, trial_words(s.stage.trials[n]), "${s.set.dir}/trial$n.txt", now) { s.stage.ran[n] = .Some(false) }
+    }
+    s.choose_engines()
+}
+
+/// Takes the engines that ran, once the best of them is known; the others follow as their trials end, so none that hangs holds
+/// a film up.
+priv fn Server.choose_engines(mut s: Server) needs { std.sys.Stdio } {
+    let over = true
+    for ran in s.stage.ran {
+        if ran is .None { over = false; break }
+        if ran == .Some(true) { break }
+    }
+    if !over { return }
+    s.stage.engines = [s.stage.trials[n].clone() for n in 0..s.stage.trials.len() if s.stage.ran[n] == .Some(true)]
+    if s.stage.engines.is_empty() {
+        // Something has to be tried when a film goes on, if only for FFmpeg to say what is wrong.
+        s.stage.engines = engines([])
+        s.stage.engines.retain { e => e.name == "x264" }
+        std.sys.Stdio.eprintln("FFmpeg can make no H.264 here, so no film will show. Is a full FFmpeg installed?")
+    }
+    s.tell_picture()
+}
+
+/// The ways to make this film's pieces, best first: each engine, before that with the card reading the film if it can.
+priv fn Stand.ways(st: Stand) -> Vec<(u64, bool)> {
+    let out: Vec<(u64, bool)> = []
+    for i in 0..st.engines.len() {
+        if !st.engines[i].reading.is_empty() { out.push((i, true)) }
+        out.push((i, false))
+    }
+    out
+}
+
+/// The highest picture that can be made of this film right now.
+priv fn Stand.tallest(st: Stand) -> u64 {
+    if st.engines.is_empty() { return u64.MAX }
+    let ways = st.ways()
+    let light: Light = if st.source is .Some(source) { source.light } else { .Plain }
+    st.engines[ways[std.num.min(st.way, ways.len() - 1)].0].reach(light)
+}
+
+/// The kbit/s the picture gets: what the host set, if this computer can make a picture worth it.
+pub fn Server.quality(s: Server) -> u64 { fitting(s.set.settings.quality, s.stage.tallest()) }
+
+pub fn Server.tell_picture(mut s: Server) {
+    let kbits = s.quality()
+    s.room.tell(0, .Picture { kbits, sizes: sizes(kbits, s.stage.tallest()) })
+}
+
+/// Takes in finished pieces, and has the encoder work where the film needs it.
+pub fn Server.mind_encoder(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let pieces = s.room.film.pieces
+    if s.room.film.show == 0 || pieces == 0 || s.stage.engines.is_empty() { return }
+    let running = false
+    let nothing = std.bytes.Bytes.new()
+    if crew.encoder is .Some(_) {
+        running = crew.hear_encoder(mut nothing)
+        let before = s.stage.next
+        // After it ended there may be more than one look would have found while it ran.
+        s.take_pieces()
+        if s.stage.next != before { s.stage.failures = 0; s.tell_encoded() }
+        let done = s.stage.next >= pieces
+        let met = !done && s.room.sizes[s.stage.next] != 0
+        if !running || met {
+            // It is not done while it still writes subtitles.
+            let ended = std.mem.replace(mut crew.encoder, .None)
+            let well = match move ended { .Some(t) => t.end(running), .None => false }
+            if well && !done && !met && pieces - s.stage.next <= 15 {
+                s.stage.filler = true
+            } else if !running && !done && !met && s.stage.next == s.stage.from && s.stage.way + 1 < s.stage.ways().len() && !s.lost_source() {
+                // Not a single piece, though the film was there: it wants to be done another way.
+                s.stage.way += 1
+                s.tell_picture()
+            } else if !running && !done && !met {
+                s.stage.failures += 1
+                s.stage.retry_at = now + 1500 * s.stage.failures
+                if s.stage.failures >= 4 { s.film_broke(mut crew, now); return }
+            }
+            running = false
+        }
+    }
+    if now < s.stage.retry_at { return }
+    let lack = s.room.lacks(now, AHEAD)
+    let start = match lack {
+        .Some(n) => if running && n >= s.stage.next && n <= s.stage.next + NEAR { return } else { n }
+        // Nothing is urgent, so it goes on with what comes later.
+        .None => if running { return } else { s.room.lacks(now, pieces) ?? return }
+    }
+    crew.stop_encoder()
+    s.start_run(mut crew, start, now)
+}
+
+/// Whether the last run failed for want of the film itself.
+priv fn Server.lost_source(s: Server) -> bool needs { std.sys.Fs } {
+    let said = std.sys.Fs.read_text("${s.set.dir}/r${s.stage.last_run}/ffmpeg.txt") ?? ""
+    if s.stage.source is .Some(source) { blames_source(said, source.path) } else { false }
+}
+
+priv fn Crew.hear_encoder(mut c: Crew, mut said: std.bytes.Bytes) -> bool needs { std.sys.Process } {
+    let task = std.mem.replace(mut c.encoder, .None)
+    let .Some(t) = move task else { return false }
+    let on = t.running(mut said)
+    c.set_encoder(move t)
+    on
+}
+
+priv fn Server.take_pieces(mut s: Server) needs { std.sys.Fs } {
+    if s.stage.runs.is_empty() { return }
+    let run = s.stage.last_run
+    while s.stage.next < s.room.sizes.len() {
+        let n = s.stage.next
+        if s.room.sizes[n] != 0 { return }
+        let info = std.sys.Fs.stat("${s.set.dir}/r$run/$n.ts") catch { _ => return }
+        if info.len == 0 { return }
+        s.stage.made[n] = run
+        s.room.encoded(n, info.len)
+        s.stage.next += 1
+    }
+}
+
+priv fn Server.start_run(mut s: Server, mut crew: Crew, from: u64, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    s.stage.last_run += 1
+    let run = s.stage.last_run
+    let dir = "${s.set.dir}/r$run"
+    s.stage.runs.push(run)
+    s.stage.from = from
+    s.stage.next = from
+    let words: Vec<str> = []
+    if s.stage.source is .Some(source) {
+        let (engine, on_card) = s.stage.ways()[s.stage.way]
+        words = if s.stage.filler && from + 15 >= s.room.film.pieces { filler_words(source, dir, from, s.stage.engines[s.stage.engines.len() - 1]) }
+            else { encode_words(source, dir, from, s.stage.audio, s.quality(), s.stage.engines[engine], on_card) }
+    }
+    if words.is_empty() { return }
+    let task = try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        Task.start(words, "$dir/ffmpeg.txt")?
+    }
+    match move task {
+        .Ok(t) => { crew.set_encoder(move t) }
+        .Err(_) => { s.stage.failures += 1; s.stage.retry_at = now + 2000 }
+    }
+    s.tell_encoded()
+}
+
+priv fn Server.film_broke(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let why = complaint(std.sys.Fs.read_text("${s.set.dir}/r${s.stage.last_run}/ffmpeg.txt") ?? "")
+    std.sys.Stdio.eprintln("The film breaks off at piece ${s.stage.next} of ${s.room.film.pieces}. FFmpeg: $why")
+    s.take_off(mut crew, FilmCard {}, now)
+    s.tell_host(.Trouble { why: "The film could not be read any further: $why" })
+}
+
+// Subtitles
+
+pub fn Server.want_subs(mut s: Server, id: u64, n: u64) {
+    if n > s.stage.strips.len() { return }
+    for i in 0..s.room.seats.len() { if s.room.seats[i].id == id { s.room.seats[i].sub = n } }
+    if n == 0 { return }
+    if s.stage.strips[n - 1].fetched is .No && !s.stage.strips[n - 1].from.is_empty() { s.stage.strips[n - 1].fetched = .Asked }
+    let text = s.stage.strips[n - 1].text.clone()
+    if !text.is_empty() { s.room.tell(id, .Cues { n, text }) }
+    s.stage.cues_at = 0
+}
+
+pub fn Server.more_subs(mut s: Server, links: Vec<SubLink>) {
+    if s.room.film.show == 0 { return }
+    for l in links {
+        if s.stage.strips.len() >= 160 || !is_link(l.url) || !one_line(l.url) { continue }
+        s.room.film.subs.push(Track { lang: clean_text(l.lang, 12), note: clean_text(l.note, 60) })
+        s.stage.strips.push(Strip { from: l.url.clone(), k: 0 })
+    }
+    let subs = s.room.film.subs.clone()
+    s.room.tell(0, .Tracks { subs })
+}
+
+priv fn Server.tell_cues(mut s: Server, n: u64, text: str) {
+    for i in 0..s.room.seats.len() {
+        if s.room.seats[i].sub == n { let id = s.room.seats[i].id; s.room.tell(id, .Cues { n, text: text.clone() }) }
+    }
+}
+
+/// Passes on what the encoder found of the subtitles somebody wants.
+pub fn Server.mind_cues(mut s: Server, at_work: bool, now: u64) needs { std.sys.Fs } {
+    if now < s.stage.cues_at + 1000 { return }
+    s.stage.cues_at = now
+    for i in 0..s.stage.strips.len() {
+        if !s.stage.strips[i].from.is_empty() { continue }
+        let wanted = false
+        for seat in s.room.seats { if seat.sub == i + 1 { wanted = true } }
+        if !wanted { continue }
+        let k = s.stage.strips[i].k
+        let more = ""
+        for r in 0..s.stage.runs.len() {
+            if s.stage.strips[i].read.len() <= r { s.stage.strips[i].read.push(0) }
+            let from = s.stage.strips[i].read[r]
+            if from == u64.MAX { continue }
+            let run = s.stage.runs[r]
+            let raw = std.sys.Fs.read("${s.set.dir}/r$run/s$k.vtt") ?? []
+            let (text, at) = new_cues(std.text.from_utf8_lossy(raw), from, r + 1 < s.stage.runs.len() || !at_work)
+            more.push(text)
+            // Runs before the last one write no more.
+            s.stage.strips[i].read[r] = if r + 1 < s.stage.runs.len() { u64.MAX } else { at }
+        }
+        if more.trim().is_empty() { continue }
+        s.stage.strips[i].text.push(more)
+        s.tell_cues(i + 1, more)
+    }
+}
+
+/// Hears whether engines run, a film opened or subtitles came, and fetches the next ones.
+pub fn Server.mind_errands(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    for o in crew.hear(now) {
+        match o.purpose {
+            .Trial { n } => {
+                s.stage.ran[n] = .Some(o.ok)
+                s.choose_engines()
+            }
+            .Probe => s.opened(o, now)
+            .Subs { strip } => s.fetched(strip, o)
+        }
+    }
+    let busy: u64 = 0
+    for f in s.stage.strips { if f.fetched is .Coming { busy += 1 } }
+    for i in 0..s.stage.strips.len() {
+        if busy >= FETCHING { return }
+        let f = s.stage.strips[i].fetched
+        if !(f is .Asked | .Odd) { continue }
+        let charset: Option<str> = if f is .Odd { .Some(charset_of(s.room.film.subs[i].lang)) } else { .None }
+        s.stage.strips[i].odd = f is .Odd
+        s.stage.strips[i].fetched = .Coming
+        if crew.send(.Subs { strip: i }, subs_words(s.stage.strips[i].from, charset), "${s.set.dir}/subs$i.txt", now) { busy += 1 }
+        else { s.no_subs(i, "These subtitles could not be read. Others may work.") }
+    }
+}
+
+/// ffprobe is done with the film that was asked for.
+priv fn Server.opened(mut s: Server, how: Outcome, now: u64) needs { std.sys.Fs } {
+    let o = std.mem.replace(mut s.stage.opening, .None) ?? return
+    if !how.ok {
+        let why = if how.late { "it took too long to answer." } else { complaint(std.sys.Fs.read_text("${s.set.dir}/probe.txt") ?? "") }
+        s.no_film(why, now)
+        return
+    }
+    let source = read_probe(o.src, how.heard) catch { BadFilm { why } => { s.no_film(why, now); return } }
+    if !o.title.is_empty() { source.title = o.title.clone() }
+    source.headers = o.headers.clone()
+    s.put_film(move source, o.poster, o.back, now)
+}
+
+/// A file with subtitles came, or did not.
+priv fn Server.fetched(mut s: Server, strip: u64, how: Outcome) {
+    if strip >= s.stage.strips.len() { return }
+    let (text, _) = new_cues("${how.heard}\n\n", 0, false)
+    let guessed = s.stage.strips[strip].odd
+    if text.trim().is_empty() {
+        // Most likely it is not UTF-8. The next look tries it as what its language was written in before.
+        if !guessed && !how.late { s.stage.strips[strip].fetched = .Odd } else { s.no_subs(strip, "These subtitles could not be read. Others may work.") }
+        return
+    }
+    if guessed && charset_of(s.room.film.subs[strip].lang) == WESTERN && !looks_western(text) {
+        s.no_subs(strip, "These subtitles are in an old kind of file that does not say which letters it uses. With the language in its name, such as Film.ru.srt, it can be read.")
+        return
+    }
+    s.stage.strips[strip].text = text.clone()
+    s.stage.strips[strip].fetched = .Yes
+    s.tell_cues(strip + 1, text)
+}
+
+/// Whoever asks again tries again.
+priv fn Server.no_subs(mut s: Server, strip: u64, why: str) {
+    s.stage.strips[strip].fetched = .No
+    for i in 0..s.room.seats.len() {
+        if s.room.seats[i].sub == strip + 1 { let id = s.room.seats[i].id; s.room.tell(id, .Trouble { why: why.clone() }) }
+    }
+}

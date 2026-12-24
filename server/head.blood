@@ -1,0 +1,95 @@
+/// Just enough HTTP to hand out one page and open its WebSocket. It only understands GET, answers one
+/// request on each connection, and knows no path without the room's secret.
+namespace kinode
+
+/// The first lines of a request. Cookies of other programs on this computer can make them long.
+pub const HEAD_MAX: u64 = 16384
+
+@derive(std.Eq, std.Show)
+pub struct Ask { path: str, host: str = "", origin: str = "", upgrade: bool = false, key: str = "", version: str = "" }
+
+@derive(std.Eq, std.Show)
+pub enum Head { More, Bad, Got { ask: Ask, used: u64 } }
+
+pub fn read_head(rx: [u8]) -> Head {
+    let end: u64 = 0
+    for i in 3..rx.len {
+        if rx[i] == 10 && rx[i - 1] == 13 && rx[i - 2] == 10 && rx[i - 3] == 13 { end = i + 1; break }
+        if i >= HEAD_MAX { return .Bad }
+    }
+    if end == 0 { return if rx.len > HEAD_MAX { .Bad } else { .More } }
+    let text = std.bytes.to_str(rx[0..end]) catch { _ => return .Bad }
+    let lines = text.split("\r\n")
+    let words = lines[0].split(" ")
+    if words.len() != 3 || words[0] != "GET" || words[2] != "HTTP/1.1" || !words[1].starts_with("/") { return .Bad }
+    let ask = Ask { path: words[1].split("?")[0].clone() }
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let colon = line.find(":") catch { _ => return .Bad }
+        let name = lower(line[0..colon])
+        let value = line[colon + 1..line.len()].trim()
+        match name {
+            "host" => { if !ask.host.is_empty() { return .Bad }; ask.host = lower(value) }
+            "origin" => ask.origin = lower(value)
+            "upgrade" => ask.upgrade = lower(value) == "websocket"
+            "sec-websocket-key" => ask.key = value.clone()
+            "sec-websocket-version" => ask.version = value.clone()
+            // Nothing asked of this program has a body.
+            "transfer-encoding" => return .Bad
+            "content-length" => { if value != "0" { return .Bad } }
+            _ => {}
+        }
+    }
+    .Got { ask, used: end }
+}
+
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// What follows `/secret/` in `path`, if that is the secret.
+pub fn behind_secret(path: str, secret: str) -> Option<str> {
+    let size = secret.len() + 2
+    if path.len() < size || !std.bytes.is_ascii(path) { return .None }
+    if !std.crypto.ct_eq(path[0..size], "/$secret/") { return .None }
+    .Some(path[size..path.len()].clone())
+}
+
+/// A WebSocket may only be opened by the page this program served. Without this, any web page open on
+/// the host's computer could press the host's buttons.
+pub fn own_page(ask: Ask) -> bool {
+    !ask.host.is_empty() && (ask.origin == "http://${ask.host}" || ask.origin == "https://${ask.host}")
+}
+
+/// The host's side answers only to this computer's own names, so no foreign name can be pointed at it.
+pub fn is_here(host: str, port: u64) -> bool { host == "127.0.0.1:$port" || host == "localhost:$port" }
+
+pub fn put_reply(mut out: std.bytes.Bytes, status: str, kind: str, body: [u8], host: bool) {
+    out.push_str("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len}\r\nConnection: close\r\nCache-Control: no-store\r\n")
+    out.push_str("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n")
+    // The host's page reads Stremio addons, wherever they are. Posters come from anywhere for everybody.
+    let connect = if host { "'self' ws: wss: http: https:" } else { "'self' ws: wss:" }
+    let pictures = if host { "'self' data: http: https:" } else { "'self' data: https:" }
+    // Subtitles may wear a font from Google Fonts, if a viewer asks for one.
+    out.push_str("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src $pictures; media-src blob:; worker-src blob:; connect-src $connect; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n")
+    out.push_bytes(body)
+}
+
+pub fn put_upgrade(mut out: std.bytes.Bytes, accept: str) {
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+}
+
+pub fn kind_of(name: str) -> str {
+    if name.ends_with(".html") { "text/html; charset=utf-8" }
+    else if name.ends_with(".js") || name.ends_with(".mjs") { "text/javascript; charset=utf-8" }
+    else if name.ends_with(".css") { "text/css; charset=utf-8" }
+    else if name.ends_with(".svg") { "image/svg+xml" }
+    else if name.ends_with(".ttf") { "font/ttf" }
+    else { "application/octet-stream" }
+}
