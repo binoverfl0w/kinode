@@ -4,7 +4,7 @@
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { browse, check, errors, ffmpeg, finish, folder, invitation, port, press, seek, serve, shot, sit as seat, start, tap, until as comes, wait } from "./rig.mjs";
+import { browse, check, errors, ffmpeg, finish, folder, invitation, port, press, seek, serve, shot, sit as seat, start, tap, until as comes, wait, WINDOWS } from "./rig.mjs";
 const PORT = port(8640), films = tmpdir() + "/kinode-films", own = folder("evening"), KEY = "SECRETKEY42";
 const until = async (...a) => { if (!await comes(...a)) throw Error("waited in vain for " + a[1]); };
 const note = (...a) => console.log("     ", ...a);
@@ -60,7 +60,8 @@ try {
   await until(host, () => document.querySelector(".addons b")?.textContent === "Lantern");
   await wait(300);
   const file = own + "/config/kinode/settings.json";
-  check("the addon is kept, for nobody else to read", readFileSync(file, "utf8").includes(KEY) && (statSync(file).mode & 0o77) === 0);
+  // On Windows it is the folder of the user's settings that keeps others out.
+  check("the addon is kept, for nobody else to read", readFileSync(file, "utf8").includes(KEY) && (WINDOWS || (statSync(file).mode & 0o77) === 0));
   await shot(host, "settings");
   await host.type("#search", "night"); await host.keyboard.press("Enter");
   await press(host, "Night Trains"); await press(host, "The Lantern");

@@ -7,14 +7,16 @@
 //   KINODE   another program than build/kinode
 //   PORT     where to listen; each script takes the port after it too, and says so if it wants more
 //   SHOTS    a folder for pictures of the pages
-//   CHROME   a browser other than /usr/bin/google-chrome-stable
+//   CHROME   a browser other than the installed Chrome
 //   FIREFOX  use this Firefox instead, where the script says it can
 import { spawn, execFileSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
-export const PROGRAM = process.env.KINODE || new URL("../build/kinode", import.meta.url).pathname;
+export const WINDOWS = process.platform === "win32";
+export const PROGRAM = process.env.KINODE || fileURLToPath(new URL("../build/kinode" + (WINDOWS ? ".exe" : ""), import.meta.url));
 export const port = usual => +(process.env.PORT || usual);
 export const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -33,8 +35,17 @@ export function folder(name) {
   return dir;
 }
 
+// On Windows only who shares a program's console can press Ctrl-C there.
+const ctrlC = pid => execFileSync("powershell", ["-NoProfile", "-Command", `$k = Add-Type -PassThru -Name K -MemberDefinition '
+  [DllImport("kernel32")] public static extern bool FreeConsole();
+  [DllImport("kernel32")] public static extern bool AttachConsole(uint pid);
+  [DllImport("kernel32")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+  [DllImport("kernel32")] public static extern bool GenerateConsoleCtrlEvent(uint what, uint group);'
+  $null = $k::FreeConsole(); $there = $k::AttachConsole(${pid}); $null = $k::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+  if (-not ($there -and $k::GenerateConsoleCtrlEvent(0, 0))) { exit 1 }`], { windowsHide: true });
+
 // Starts kinode with settings and pieces in `dir`. It knows no STUN servers unless `settings` name some, so nothing leaves this
-// computer. `ffmpeg` is a shell script to run in place of FFmpeg, where $D is `dir` and $REAL the real one.
+// computer. `ffmpeg` is a shell script to run in place of FFmpeg, where $D is `dir` and $REAL the real one; not on Windows.
 export async function start(dir, on, args = [], { settings = {}, ffmpeg } = {}) {
   mkdirSync(dir + "/config/kinode", { recursive: true });
   const kept = dir + "/config/kinode/settings.json";
@@ -46,7 +57,7 @@ export async function start(dir, on, args = [], { settings = {}, ffmpeg } = {}) 
     writeFileSync(dir + "/bin/ffmpeg", `#!/bin/bash\nD='${dir}'; REAL='${real}'\necho "$*" >> "$D/calls"\n${ffmpeg}\n`, { mode: 0o755 });
     env.PATH = `${dir}/bin:${env.PATH}`;
   }
-  const p = spawn(PROGRAM, [...args, "--quiet", "--port", on], { env }), k = { process: p, dir, port: on, said: "", complaints: "" };
+  const p = spawn(PROGRAM, [...args, "--quiet", "--port", on], { env, windowsHide: true }), k = { process: p, dir, port: on, said: "", complaints: "" };
   p.stdout.on("data", d => (k.said += d));
   p.stderr.on("data", d => { k.complaints += d; console.log("kinode: " + d); });
   process.on("exit", () => p.exitCode === null && p.kill("SIGKILL"));
@@ -57,7 +68,7 @@ export async function start(dir, on, args = [], { settings = {}, ffmpeg } = {}) 
   k.calls = () => existsSync(dir + "/calls") ? readFileSync(dir + "/calls", "utf8").trim().split("\n") : [];
   // Ctrl-C. Whether it then ended as it should, with no pieces left behind.
   k.end = async () => {
-    p.kill("SIGINT");
+    if (WINDOWS) ctrlC(p.pid); else p.kill("SIGINT");
     for (let i = 0; i < 100 && p.exitCode === null && p.signalCode === null; i++) await wait(50);
     return p.exitCode === 0 && readdirSync(dir + "/kinode").length === 0;
   };
@@ -82,7 +93,7 @@ export const invitation = (v, name = v.address) => `http://${name}:${v.port}${v.
 export function browse({ firefox = false } = {}) {
   const puppeteer = createRequire(homedir() + "/.cache/kinode-tools/")("puppeteer-core");
   if (firefox && process.env.FIREFOX) return puppeteer.launch({ browser: "firefox", executablePath: process.env.FIREFOX, extraPrefsFirefox: { "media.autoplay.default": 0, "media.volume_scale": "0" }, headless: true });
-  return puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome-stable", headless: true, args: ["--no-first-run", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--host-resolver-rules=MAP film.test 127.0.0.1", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-features=WebRtcHideLocalIpsWithMdns"] });
+  return puppeteer.launch({ executablePath: process.env.CHROME || (WINDOWS ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "/usr/bin/google-chrome-stable"), headless: true, args: ["--no-first-run", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--host-resolver-rules=MAP film.test 127.0.0.1", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-features=WebRtcHideLocalIpsWithMdns"] });
 }
 
 // Errors in any page, for a check at the end.

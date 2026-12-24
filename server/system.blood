@@ -1,0 +1,76 @@
+/// What differs from one system to the next: where things lie, how a path is written, and what else the system is asked for.
+namespace kinode
+
+@target(os: "windows")
+pub shareable extern service WinSystem {
+    fn this_process() -> u64 = "GetCurrentProcess";
+    fn set_priority(process: u64, class: u32) -> i32 = "SetPriorityClass";
+    /// One bit for each letter that is in use, A first.
+    fn drives() -> u32 = "GetLogicalDrives";
+}
+
+priv const NORMAL: u32 = 0x20
+priv const BELOW_NORMAL: u32 = 0x4000
+
+// Paths
+
+pub fn inside(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+
+pub fn folder_of(path: str) -> Option<str> { try { .Some(std.path.parent_in(std.path.host_flavor(), path)?) } catch { _ => .None } }
+
+pub fn file_name(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone() }
+
+/// Whether it says where something is without knowing the folder one is in.
+pub fn is_whole(path: str) -> bool { std.path.is_abs_in(std.path.host_flavor(), path) }
+
+/// The top of the drives, `C:` and so on, where there are such.
+pub fn drives() -> Vec<str> needs { WinSystem } {
+    if !(std.os.target() is .Windows) { return [] }
+    letters(WinSystem.drives())
+}
+
+pub fn letters(used: u32) -> Vec<str> {
+    let names = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    ["${names[n..n + 1]}:" for n in 0u64..26 if (used >> n.to_u32()) & 1 == 1]
+}
+
+// Places
+
+pub struct Places { home: str, config: str, cache: str }
+
+pub fn places() -> Places needs { std.sys.Env } {
+    let windows = std.os.target() is .Windows
+    let home = std.sys.Env.var_non_empty(if windows { "USERPROFILE" } else { "HOME" }) ?? "."
+    let config = if windows { std.sys.Env.var_non_empty("APPDATA") ?? inside(home, "AppData\\Roaming") } else { "$home/.config" }
+    let cache = if windows { std.sys.Env.var_non_empty("LOCALAPPDATA") ?? inside(home, "AppData\\Local") } else { "$home/.cache" }
+    Places {
+        config: inside(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? config, "kinode")
+        cache: inside(std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? cache, "kinode")
+        home
+    }
+}
+
+// Programs
+
+/// Opens a link in the browser of whoever sits here.
+pub fn open_page(link: str) needs { std.sys.Process } {
+    let words: Vec<str> = if std.os.target() is .Windows { ["rundll32", "url.dll,FileProtocolHandler", link.clone()] } else { ["setsid", "-f", "xdg-open", link.clone()] }
+    let open = std.sys.command(words[0])
+    open.args = [words[i].clone() for i in 1..words.len()]
+    open.stdout = .Null
+    open.stderr = .Null
+    let _ = try std.sys.Process.run_status(open)
+}
+
+/// The words that start a program so that it lets others go first, this one above all.
+pub fn gently(words: Vec<str>) -> Vec<str> {
+    if std.os.target() is .Windows { return words.clone() }
+    let all: Vec<str> = ["nice", "-n", "10"]
+    all.append_move(move words.clone())
+    all
+}
+
+/// On Windows a program is as patient as the one that starts it is at that moment, if that is less than usual.
+pub fn step_back(back: bool) needs { WinSystem } {
+    if std.os.target() is .Windows { let _ = WinSystem.set_priority(WinSystem.this_process(), if back { BELOW_NORMAL } else { NORMAL }) }
+}

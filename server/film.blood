@@ -92,11 +92,9 @@ pub fn read_probe(path: str, said: str) -> Source fails { BadFilm } {
     let duration = (seconds * 1000.0).to_u64()
     // A last piece of a few frames is not worth having, and some browsers trip over it.
     if duration > PIECE && duration % PIECE < 500 { duration -= duration % PIECE }
-    let slash = path.split("/")
-    let file = slash.get(slash.len() - 1) ?? path.clone()
     let title = clean_text(p.format.tags.title, 200)
     // A link can hold keys, so nothing of it is shown.
-    if title.is_empty() { title = if is_link(path) { "A film" } else { without_ending(file) } }
+    if title.is_empty() { title = if is_link(path) { "A film" } else { without_ending(file_name(path)) } }
     Source { path: path.clone(), title, duration, video, audio, audio_first: audio_first ?? 0, subs, subs_at, light }
 }
 
@@ -241,6 +239,9 @@ pub fn engines(nodes: Vec<str>) -> Vec<Engine> {
             encoder: ["-c:v", "h264_vaapi", "-profile:v", "high"]
         })
     }
+    // What Intel's and AMD's drivers bring along, for Windows above all.
+    all.push(Engine { name: "Quick Sync", encoder: ["-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "high", "-forced_idr", "1"] })
+    all.push(Engine { name: "AMF", encoder: ["-c:v", "h264_amf", "-quality", "speed", "-profile:v", "high", "-forced_idr", "1"] })
     all.push(Engine { name: "x264", tallest: 1080, encoder: ["-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high"] })
     // For FFmpeg without its GPL parts, as Fedora has it.
     all.push(Engine { name: "OpenH264", tallest: 1080, encoder: ["-c:v", "libopenh264"] })
@@ -321,7 +322,7 @@ pub fn trial_words(e: Engine) -> Vec<str> {
 pub fn encode_words(s: Source, dir: str, from: u64, audio: u64, kbits: u64, e: Engine, on_card: bool) -> Vec<str> {
     let start = seconds(from * PIECE)
     let length = seconds(s.duration - std.num.min(from * PIECE, s.duration))
-    let words: Vec<str> = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y"]
+    let words: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
     words.append_move(move e.device.clone())
     if on_card { words.append_move(move e.reading.clone()) }
     if from > 0 { words.append_move(move ["-ss", start.clone()]) }

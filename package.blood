@@ -1,7 +1,7 @@
 /// A film night from one computer: it plays the film out to friends' browsers, which pass it on to each other.
 Package {
     name: "kinode"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "kinode.main"
     // Only for WebSocket handshakes and frames; the server itself is `server/serve.blood`.
     deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
@@ -10,4 +10,7 @@ Package {
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
+    // What `server/system.blood` asks of Windows; elsewhere none of it is there.
+    ffi: Ffi { symbols: ["GetCurrentProcess", "SetPriorityClass", "GetLogicalDrives"] }
+    toolchain: "0.0.22"
 }

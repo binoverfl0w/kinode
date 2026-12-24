@@ -1,0 +1,22 @@
+// What Windows shows of the program, such as when its firewall asks whether friends may come in.
+// build.ps1 fills in the version. The manifest is what Blood gives its programs: text is UTF-8, and paths may be long.
+1 ICON "kinode.ico"
+1 24 "kinode.manifest"
+1 VERSIONINFO
+FILEVERSION 0,0,0,0
+PRODUCTVERSION 0,0,0,0
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904B0"
+        {
+            VALUE "FileDescription", "kinode"
+            VALUE "FileVersion", "0.0.0"
+            VALUE "InternalName", "kinode"
+            VALUE "OriginalFilename", "kinode.exe"
+            VALUE "ProductName", "kinode"
+            VALUE "ProductVersion", "0.0.0"
+        }
+    }
+    BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}

@@ -65,20 +65,18 @@ priv fn secret() -> str needs { std.sys.Random } fails { std.os.Errno } { std.en
 /// The page's files lie in `web` beside the program.
 priv fn assets() -> Vec<Asset> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let program = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
-    let dir = std.path.join(std.path.parent(program) ?? ".", "web")
-    [Asset { name: e.name.clone(), bytes: std.sys.Fs.read("$dir/${e.name}")? } for e in std.sys.Fs.list(dir)? if !e.name.starts_with(".")]
+    let dir = inside(folder_of(program) ?? ".", "web")
+    [Asset { name: e.name.clone(), bytes: std.sys.Fs.read(inside(dir, e.name))? } for e in std.sys.Fs.list(dir)? if !e.name.starts_with(".")]
 }
 
 /// A folder for this film's pieces, after clearing away what a crash may have left there.
-priv fn workshop(name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.cache"
-    let all = "$cache/kinode"
+priv fn workshop(all: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(all)?
     for e in std.sys.Fs.list(all)? {
         let pid = std.num.parse_u64(std.sys.Fs.read_text("$all/${e.name}/pid") ?? "") ?? continue
         if (try std.sys.Process.kill(pid, 0)).is_err() { std.sys.Fs.remove_tree("$all/${e.name}") ?? () }
     }
-    let dir = "$all/$name"
+    let dir = inside(all, name)
     std.sys.Fs.create_dir_mode(dir, 0o700)?
     std.sys.write_text("$dir/pid", "${std.sys.Process.pid()}")?
     dir
@@ -103,7 +101,7 @@ priv fn settings(file: str, wish: Wish) -> Settings needs { std.sys.Fs } {
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSystem } {
         if std.os.args().contains("--help") { std.sys.Stdio.write_out(HELP) ?? (); return 0 }
         let wish = read_wish(std.os.args()) catch { BadWish { why } => {
             std.sys.Stdio.eprintln("kinode: $why\n$HELP")
@@ -111,15 +109,15 @@ pub fn main() -> u8 {
         } }
         try { run(wish)?; 0 } catch {
             BadFilm { why } => { std.sys.Stdio.eprintln("kinode: cannot show ${wish.film}: $why"); 1 }
-            std.sys.IoError { kind: .Exists | .Other { code: 98 }, .. } => { std.sys.Stdio.eprintln("kinode: port ${wish.port} or ${wish.port + 1} is taken; choose another with --port"); 1 }
+            std.sys.IoError { kind, .. } if kind is .Exists || kind == .Other { code: std.os.EADDRINUSE } => { std.sys.Stdio.eprintln("kinode: port ${wish.port} or ${wish.port + 1} is taken; choose another with --port"); 1 }
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("kinode: $path: $kind"); 1 }
             std.os.Errno { code } => { std.sys.Stdio.eprintln("kinode: no random numbers from the system ($code)"); 1 }
         }
     }
 }
 
-priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.os.Errno, BadFilm } {
-    let first: Option<Source> = if wish.film.is_empty() { .None } else { .Some(probe(if is_link(wish.film) { wish.film.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, wish.film) })?) }
+priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Env, std.sys.Random, WinSystem } fails { std.sys.IoError, std.os.Errno, BadFilm } {
+    let first: Option<Source> = if wish.film.is_empty() { .None } else { .Some(probe(if is_link(wish.film) { wish.film.clone() } else { inside(std.sys.Fs.resolve(".")?, wish.film) })?) }
     let any = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0), wish.port.to_u16())
     let friends = std.sys.Net.listen(any, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move friends)
@@ -131,18 +129,18 @@ priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     defer { std.sys.Signals.close(move bell) ?? () }
 
     let host_secret = secret()?
-    let home = std.sys.Env.var("HOME") ?? "."
-    let config = "${std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"}/kinode"
+    let places = places()
+    let kept = inside(places.config, "settings.json")
     let set = Setup {
-        settings: settings("$config/settings.json", wish)
-        settings_file: "$config/settings.json"
-        home: home.clone()
+        settings: settings(kept, wish)
+        settings_file: kept.clone()
+        home: places.home.clone()
         port: wish.port
         host_port: wish.port + 1
         secret: secret()?
         host_secret: host_secret.clone()
         max_friends: wish.seats
-        dir: workshop(secret()?)?
+        dir: workshop(places.cache, secret()?)?
         near: near()
         assets: assets()?
     }
@@ -152,12 +150,6 @@ priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     say("\nYour seat:  $link")
     say("The link for friends is on that page. They must be able to reach port ${wish.port}.")
     say("Ctrl-C ends the show.\n")
-    if !wish.quiet {
-        let open = std.sys.command("setsid")
-        open.args = ["-f", "xdg-open", link]
-        open.stdout = .Null
-        open.stderr = .Null
-        let _ = try std.sys.Process.run_status(open)
-    }
+    if !wish.quiet { open_page(link) }
     serve(move set, move first, friends, host, bell)?
 }

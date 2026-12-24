@@ -168,7 +168,7 @@ pub fn Server.open(mut s: Server, mut crew: Crew, move o: Opening, now: u64) nee
     s.take_off(mut crew, FilmCard { title, poster: o.poster.clone(), back: o.back.clone() }, now)
     if o.headers.len() > 20 { o.headers.truncate(20) }
     o.headers.retain { h => one_line(h) }
-    let ok = (is_link(o.src) || o.src.starts_with("/")) && one_line(o.src)
+    let ok = (is_link(o.src) || is_whole(o.src)) && one_line(o.src)
     if ok {
         ok = crew.send(.Probe, probe_words(o.src, o.headers), "${s.set.dir}/probe.txt", now)
     }
@@ -215,14 +215,13 @@ pub fn Server.put_film(mut s: Server, move source: Source, poster: str, back: st
     s.stage.strips = [Strip { from: "", k } for k in 0..source.subs.len()]
     let subs: Vec<Track> = [t.clone() for t in source.subs]
     if !is_link(source.path) {
-        let dir = std.path.parent(source.path) ?? "."
-        let bits = source.path.split("/")
-        let film = bits[bits.len() - 1]
+        let dir = folder_of(source.path) ?? "."
+        let film = file_name(source.path)
         for e in std.sys.Fs.list(dir) ?? [] {
             if beside(film, e.name) is .Some(t) {
                 if s.stage.strips.len() < 60 {
                     subs.push(t.clone())
-                    s.stage.strips.push(Strip { from: "$dir/${e.name}", k: 0 })
+                    s.stage.strips.push(Strip { from: inside(dir, e.name), k: 0 })
                 }
             }
         }
@@ -238,10 +237,9 @@ pub fn Server.put_film(mut s: Server, move source: Source, poster: str, back: st
 /// Where the film lies and what lies beside it, so the host's page knows what may come after it.
 pub fn Server.tell_folder(mut s: Server) needs { std.sys.Fs } {
     let path = if s.stage.source is .Some(source) { source.path.clone() } else { return }
-    if is_link(path) || !path.starts_with("/") { return }
-    let dir = std.path.parent(path) ?? "/"
-    let bits = path.split("/")
-    let film = bits[bits.len() - 1].clone()
+    if is_link(path) || !is_whole(path) { return }
+    let dir = folder_of(path) ?? return
+    let film = file_name(path)
     let films: Vec<str> = []
     for e in std.sys.Fs.list(dir) ?? [] { if is_film(e.name) && !e.name.starts_with(".") && films.len() < 2000 { films.push(e.name.clone()) } }
     s.tell_host(.Folder { dir, film, films })
@@ -276,7 +274,7 @@ pub fn Server.set_settings(mut s: Server, mut crew: Crew, move new: Settings, no
     s.set.settings = new.clone()
     s.room.relays = relays(new.helpers)
     let ok = try {
-        let dir = std.path.parent(s.set.settings_file) ?? "."
+        let dir = folder_of(s.set.settings_file) ?? "."
         std.sys.Fs.make_dir_all(dir)?
         // For nobody else on this computer to read: the addons' links may hold keys.
         let f = std.sys.AtomicFile.create(s.set.settings_file, 0o600)?
@@ -291,11 +289,13 @@ pub fn Server.set_settings(mut s: Server, mut crew: Crew, move new: Settings, no
     if s.quality() != before { s.retake(mut crew, now) }
 }
 
-/// The films in a folder, for the host's page.
-pub fn Server.look(mut s: Server, id: u64, asked: str) needs { std.sys.Fs } {
+/// The films in a folder, for the host's page. Where there are drives, `/` stands for all of them, which are in no folder.
+pub fn Server.look(mut s: Server, id: u64, asked: str) needs { std.sys.Fs, WinSystem } {
+    let drives = drives()
+    if asked == "/" && !drives.is_empty() { s.room.tell(id, .Files { dir: "", up: "", dirs: drives, films: [] }); return }
     let dir = asked.clone()
-    if dir.is_empty() || !dir.starts_with("/") {
-        dir = "${s.set.home}/Videos"
+    if !is_whole(dir) {
+        dir = inside(s.set.home, "Videos")
         if (try std.sys.Fs.list(dir)).is_err() { dir = s.set.home.clone() }
     }
     let dirs: Vec<str> = []
@@ -303,11 +303,11 @@ pub fn Server.look(mut s: Server, id: u64, asked: str) needs { std.sys.Fs } {
     for e in std.sys.Fs.list(dir) ?? [] {
         if e.name.starts_with(".") || films.len() + dirs.len() >= 2000 { continue }
         if is_film(e.name) { films.push(e.name.clone()) }
-        else if (try std.sys.Fs.list("$dir/${e.name}")).is_ok() { dirs.push(e.name.clone()) }
+        else if (try std.sys.Fs.list(inside(dir, e.name))).is_ok() { dirs.push(e.name.clone()) }
     }
     dirs.sort()
     films.sort()
-    let up = std.path.parent(dir) ?? ""
+    let up = folder_of(dir) ?? (if drives.is_empty() { "" } else { "/" })
     s.room.tell(id, .Files { dir, up, dirs, films })
 }
 
@@ -371,7 +371,7 @@ pub fn Server.tell_picture(mut s: Server) {
 }
 
 /// Takes in finished pieces, and has the encoder work where the film needs it.
-pub fn Server.mind_encoder(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn Server.mind_encoder(mut s: Server, mut crew: Crew, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, WinSystem } {
     let pieces = s.room.film.pieces
     if s.room.film.show == 0 || pieces == 0 || s.stage.engines.is_empty() { return }
     let running = false
@@ -441,7 +441,7 @@ priv fn Server.take_pieces(mut s: Server) needs { std.sys.Fs } {
     }
 }
 
-priv fn Server.start_run(mut s: Server, mut crew: Crew, from: u64, now: u64) needs { std.sys.Fs, std.sys.Process } {
+priv fn Server.start_run(mut s: Server, mut crew: Crew, from: u64, now: u64) needs { std.sys.Fs, std.sys.Process, WinSystem } {
     s.stage.last_run += 1
     let run = s.stage.last_run
     let dir = "${s.set.dir}/r$run"
@@ -457,7 +457,9 @@ priv fn Server.start_run(mut s: Server, mut crew: Crew, from: u64, now: u64) nee
     if words.is_empty() { return }
     let task = try {
         std.sys.Fs.create_dir_mode(dir, 0o700)?
-        Task.start(words, "$dir/ffmpeg.txt")?
+        step_back(true)
+        defer step_back(false)
+        Task.start(gently(words), "$dir/ffmpeg.txt")?
     }
     match move task {
         .Ok(t) => { crew.set_encoder(move t) }

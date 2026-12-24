@@ -51,13 +51,56 @@ jobs:
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: linux
           path: dist/
           if-no-files-found: error
 
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/install-blood.ps1
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test .
+      - run: ./build.ps1
+      - name: Check what it needs and is called
+        run: |
+          $needs = @(llvm-readobj --coff-imports build/kinode.exe | Select-String '^ *Name: (.*)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          "$needs"
+          # Only what every Windows has.
+          if ($needs -match 'vcruntime|msvcp|ucrtbase') { throw 'It needs a runtime that has to be installed.' }
+          if ((Get-Item build/kinode.exe).VersionInfo.FileDescription -ne 'kinode') { throw 'Windows does not know its name.' }
+      - run: .github/package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: error
+      - name: Get FFmpeg, and what drives the browser
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install ffmpeg --no-progress --limit-output
+          npm install --silent --prefix "$HOME/.cache/kinode-tools" puppeteer-core@26.3.0
+      - name: Send it nonsense
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=24:d=60 -f lavfi -i sine=d=60 -c:v libx264 -preset ultrafast -c:a aac "$env:RUNNER_TEMP/film.mkv"
+          node tools/rude.mjs "$env:RUNNER_TEMP/film.mkv"
+      - name: Go through folders and subtitles
+        run: node tools/sources.mjs
+      - name: Watch a film in browsers
+        run: node tools/rights.mjs
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -70,12 +113,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
           path: dist
-      - run: cd dist && sha256sum -c SHA256SUMS
+          merge-multiple: true
+      - run: cd dist && sha256sum kinode-* > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: dist/kinode-*
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

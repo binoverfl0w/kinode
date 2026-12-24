@@ -9,7 +9,8 @@ out=build
 blood pkg fetch
 mkdir -p "$out"
 # Built aside and moved in, so a running copy is not disturbed.
-blood build --release kinode.main -o "$out/.kinode.new" && mv -f "$out/.kinode.new" "$out/kinode"
+blood build --release kinode.main -o "$out/.kinode.new"
+mv -f "$out/.kinode.new" "$out/kinode"
 for dir in web licenses; do
     rm -rf "${out:?}/$dir"
     cp -R "$dir" "$out/$dir"

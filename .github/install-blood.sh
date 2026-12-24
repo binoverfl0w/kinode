@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs the Blood compiler this project is built with into ~/.blood, for machines without one.
 set -eu
-version=0.0.19
-sha256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+version=0.0.22
+sha256=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

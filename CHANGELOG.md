@@ -2,6 +2,12 @@
 
 What people who use kinode will notice, newest first.
 
+## 0.2.0
+
+- Runs on Windows 10 and 11 too. This is new and has not yet seen many computers.
+- The graphics card can also make the picture through Intel's Quick Sync and AMD's AMF. Neither has been tried on such a card yet.
+- When the host ends the show, everybody is told so. Some pages could take it for a broken line and try to come back.
+
 ## 0.1.0
 
 The first release, for Linux.

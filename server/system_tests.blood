@@ -1,0 +1,20 @@
+namespace kinode
+
+test "a path is taken apart as this system writes it" {
+    if std.os.target() is .Windows {
+        assert is_whole("C:\\Films\\a.mkv") && is_whole("\\\\nas\\films\\a.mkv") && !is_whole("Films\\a.mkv") && !is_whole("C:a.mkv")
+        assert inside("C:\\", "Films") == "C:\\Films" && inside("C:\\Films", "a.mkv") == "C:\\Films\\a.mkv" && inside("C:\\Films", "D:\\b.mkv") == "D:\\b.mkv"
+        assert folder_of("C:\\Films\\a.mkv") == .Some("C:\\Films") && folder_of("C:\\Films") == .Some("C:\\") && folder_of("C:\\") is .None
+        assert file_name("C:\\Films\\The Night.mkv") == "The Night.mkv"
+    } else {
+        assert is_whole("/films/a.mkv") && !is_whole("films/a.mkv") && !is_whole("C:\\a.mkv") && !is_whole("")
+        assert inside("/", "films") == "/films" && inside("/films", "a.mkv") == "/films/a.mkv" && inside("/films", "/b.mkv") == "/b.mkv"
+        assert folder_of("/films/a.mkv") == .Some("/films") && folder_of("/films") == .Some("/") && folder_of("/") is .None
+        // Here a backslash is a letter like any other.
+        assert file_name("/films/a\\b.mkv") == "a\\b.mkv"
+    }
+}
+
+test "drives are told by their letters" {
+    assert letters(0).is_empty() && letters(0b1100) == ["C:", "D:"] && letters(1 << 25) == ["Z:"]
+}

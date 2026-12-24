@@ -10,9 +10,10 @@ priv const FULL: u64 = 262144
 priv const LETTER: u64 = 32768
 /// The host may have many addons with long links.
 priv const HOST_LETTER: u64 = 524288
+/// How long those in the room have to take in that the show is over, in ms.
+priv const PARTING: u64 = 500
 priv const FRIENDS_DOOR: u64 = 1
 priv const HOST_DOOR: u64 = 2
-priv const BELL: u64 = 3
 
 pub struct Asset { name: str, bytes: Vec<u8> }
 
@@ -51,6 +52,7 @@ priv struct Conn {
     count: u64
     counted: u64
     watching_write: bool
+    told_end: bool
 }
 
 priv fn Conn.left(c: Conn) -> u64 { c.tx.len() - c.sent }
@@ -92,6 +94,13 @@ priv fn hear_some(fd: i32, mut rx: std.bytes.Bytes) -> Option<u64> needs { std.s
     } catch { e => if e.kind is .WouldBlock { .Some(0) } else { .None } }
 }
 
+/// Tells the other side that nothing more comes.
+priv fn end_sending(fd: i32) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    defer { let _ = std.os.into_raw(move f) }
+    (try std.sys.Net.shutdown_write(f)).is_ok()
+}
+
 priv fn accept_some(door: std.os.Fd) -> Option<i32> needs { std.sys.Net } {
     let fd = std.sys.Net.accept_nonblocking(door) catch { _ => return .None }
     .Some(std.os.into_raw(move fd))
@@ -102,7 +111,7 @@ priv fn close_raw(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(move 
 priv fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 /// Runs until Ctrl-C, with `first` on if given.
-pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, host: std.os.Fd, bell: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, host: std.os.Fd, bell: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, WinSystem } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     let room = Room { relays: relays(set.settings.helpers) }
     let s = Server { set, room, poller, credited: ms() }
@@ -113,11 +122,10 @@ pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, ho
         let read = std.sys.Interest.of(.Readable)
         std.sys.Poll.register_fd(mut s.poller, friends.borrow(), std.sys.Token { raw: FRIENDS_DOOR }, read)?
         std.sys.Poll.register_fd(mut s.poller, host.borrow(), std.sys.Token { raw: HOST_DOOR }, read)?
-        if std.sys.Signals.poll_fd(bell) is .Some(fd) { std.sys.Poll.register_fd(mut s.poller, fd, std.sys.Token { raw: BELL }, read)? }
         let events: Vec<std.sys.PollEvent> = []
         let looked: u64 = 0
-        let over = false
-        while !over {
+        // The bell is not among what the poller waits for, as on Windows nothing can be.
+        while std.sys.Signals.try_recv(bell)? is .None {
             let pause: u64 = if s.owes() { 4_000_000 } else { 40_000_000 }
             let _ = std.sys.Poll.wait(mut s.poller, mut events, .Some(pause))?
             let now = ms()
@@ -125,7 +133,6 @@ pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, ho
                 match e.token.raw {
                     FRIENDS_DOOR => s.welcome_in(friends, false, now)
                     HOST_DOOR => s.welcome_in(host, true, now)
-                    BELL => { if std.sys.Signals.try_recv(bell)? is .Some(_) { over = true } }
                     t => s.stir(t, e, mut crew, now)
                 }
             }
@@ -166,11 +173,22 @@ pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, ho
     s.shut()
 }
 
-priv fn Server.shut(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
+priv fn Server.shut(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     // So nobody tries to get back in.
     s.room.tell(0, .Sorry { why: "The show is over. Thank you for coming." })
     s.post_letters()
-    s.flush_all()
+    for c in mut s.conns { if !(c.stage is .Empty) { c.stage = .Leaving } }
+    let events: Vec<std.sys.PollEvent> = []
+    let until = ms() + PARTING
+    while ms() < until && !(s.conns.all { c => c.stage is .Empty }) {
+        s.flush_all()
+        let _ = try std.sys.Poll.wait(mut s.poller, mut events, .Some(10_000_000))
+        for i in 0..s.conns.len() {
+            if s.conns[i].stage is .Empty { continue }
+            s.conns[i].rx.clear()
+            if hear_some(s.conns[i].fd, mut s.conns[i].rx) is .None { s.drop(i) }
+        }
+    }
     for i in 0..s.conns.len() { s.drop(i) }
     std.sys.Poll.close(mut s.poller) ?? ()
 }
@@ -218,7 +236,7 @@ priv fn Server.welcome_in(mut s: Server, door: std.os.Fd, host: bool, now: u64) 
         let token = std.sys.Token { raw: (s.gen << 32) | slot }
         let ok = try { std.sys.Poll.register(mut s.poller, fd, token, std.sys.Interest.of(.Readable))?; true } catch { _ => false }
         if !ok { close_raw(fd); continue }
-        let conn = Conn { fd, gen: s.gen, host, stage: .Lobby, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, since: now, heard: now, count: 0, counted: now, watching_write: false }
+        let conn = Conn { fd, gen: s.gen, host, stage: .Lobby, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, since: now, heard: now, count: 0, counted: now, watching_write: false, told_end: false }
         if slot == s.conns.len() { s.conns.push(conn) } else { s.conns[slot] = conn }
     }
 }
@@ -252,7 +270,7 @@ priv fn Server.sweep(mut s: Server, now: u64) needs { std.sys.Net, std.sys.Poll 
 
 // Listening
 
-priv fn Server.stir(mut s: Server, token: u64, e: std.sys.PollEvent, mut crew: Crew, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process } {
+priv fn Server.stir(mut s: Server, token: u64, e: std.sys.PollEvent, mut crew: Crew, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, WinSystem } {
     let i = token & 0xffff_ffff
     if i >= s.conns.len() || s.conns[i].stage is .Empty || s.conns[i].gen != token >> 32 { return }
     if !(e.readable || e.hangup || e.error) { return }
@@ -261,7 +279,7 @@ priv fn Server.stir(mut s: Server, token: u64, e: std.sys.PollEvent, mut crew: C
 }
 
 /// Deals with everything whole in `rx`. False: this connection is over.
-priv fn Server.understand(mut s: Server, i: u64, mut crew: Crew, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process } {
+priv fn Server.understand(mut s: Server, i: u64, mut crew: Crew, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, WinSystem } {
     loop {
         let stage = s.conns[i].stage
         match stage {
@@ -335,7 +353,7 @@ priv fn answer(mut c: Conn, ask: Ask, set: Setup, now: u64) {
     c.stage = .Leaving
 }
 
-priv fn Server.obey(mut s: Server, i: u64, said: Said, mut crew: Crew, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process } {
+priv fn Server.obey(mut s: Server, i: u64, said: Said, mut crew: Crew, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, WinSystem } {
     let host = s.conns[i].host
     let stage = s.conns[i].stage
     let .Seated { id } = stage else {
@@ -495,7 +513,8 @@ priv fn Server.flush_all(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
     }
 }
 
-/// Sends what the socket takes. False: this connection is over.
+/// Sends what the socket takes. False: this connection is over. One that is `Leaving` is only told that nothing more comes, and
+/// hangs up itself: cut off while something of its own is still on the way, it could lose the last words.
 priv fn Conn.flush(mut c: Conn) -> bool needs { std.sys.Net } {
     while c.left() > 0 {
         let n = send_some(c.fd, c.tx, c.sent) ?? return false
@@ -505,7 +524,8 @@ priv fn Conn.flush(mut c: Conn) -> bool needs { std.sys.Net } {
     if c.left() == 0 {
         c.tx.clear()
         c.sent = 0
-        return !(c.stage is .Leaving)
+        if c.stage is .Leaving && !c.told_end { c.told_end = true; return end_sending(c.fd) }
+        return true
     }
     if c.sent > 1_048_576 {
         c.tx.consume(c.sent)

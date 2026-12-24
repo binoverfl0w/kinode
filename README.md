@@ -17,17 +17,19 @@ Friends need nothing but the link. Written in [Blood](https://github.com/anomaly
 
 ![A film with subtitles, and beside it the room: five people, and the lines between them](docs/room.png)
 
-> **0.1 is young.** iPhones and Safari are untried.
+> **0.2 is young.** iPhones and Safari are untried, and Windows is new.
 
 kinode has no films and knows no source of them. Show what you may show. It is not connected to Stremio or any service named here.
 
 ## Install
 
-You need a 64-bit x86 Linux from about 2022 or later (glibc 2.34), and FFmpeg 5.1 or newer; the one in
-Ubuntu 22.04 is too old.
+You need a 64-bit x86 computer with Linux or Windows, and FFmpeg 5.1 or newer. Downloads for both are in the
+[latest release](https://github.com/binoverfl0w/kinode/releases/latest).
 
-Download `kinode-VERSION-linux-x86_64.tar.gz` from the
-[latest release](https://github.com/binoverfl0w/kinode/releases/latest), then:
+### Linux
+
+It has to be from about 2022 or later (glibc 2.34). The FFmpeg in Ubuntu 22.04 is too old. With
+`kinode-VERSION-linux-x86_64.tar.gz`:
 
 ```sh
 tar xzf kinode-*-linux-x86_64.tar.gz
@@ -37,19 +39,42 @@ cd kinode-*-linux-x86_64
 ```
 
 The folder `web` has to stay beside the program; a link to it from `~/.local/bin` works.
-GitHub builds the release from this source. To check that yours is one of those:
-`gh attestation verify kinode-*.tar.gz --repo binoverfl0w/kinode`
+
+### Windows
+
+Windows 10 or 11. Get FFmpeg first, in a terminal, and then open a new one:
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+Unpack `kinode-VERSION-windows-x86_64.zip` and double-click `kinode.exe` in it, or give it a film in a terminal:
+
+```powershell
+.\kinode.exe "Some Film.mkv"
+```
+
+- The program is not signed, so Windows may warn you the first time: **More info**, then **Run anyway**.
+- Its firewall asks whether kinode may use the network. Friends only get in if you allow it.
+- The show ends with Ctrl-C, or when you close kinode's window.
+
+### Is it the real one?
+
+GitHub builds the releases from this source. To check that yours is one of those:
+`gh attestation verify FILE --repo binoverfl0w/kinode`
 
 ### From source
 
-This needs [Blood](https://github.com/anomalyco/blood#install) 0.0.19 in `~/.blood/bin` or on the path, and Clang 16
-or newer.
+This needs [Blood](https://github.com/anomalyco/blood#install) in `~/.blood/bin` or on the path, and Clang 16 or newer. Blood
+fetches the version of itself that kinode asks for.
 
 ```sh
 git clone https://github.com/binoverfl0w/kinode
 cd kinode
 ./build.sh --install          # builds build/kinode and links it as ~/.local/bin/kinode
 ```
+
+On Windows it also needs PowerShell 7 and Visual Studio's C++ tools; `./build.ps1` then builds `build\kinode.exe`.
 
 ## Use
 
@@ -58,8 +83,8 @@ play, pause and jump, for everyone at once. Space, arrow keys, F, M and T (chat)
 
 **Films** opens the shelves: search and browse Stremio addons, look through this computer, or paste a direct link.
 Cinemeta (titles) and OpenSubtitles are there from the start. For the films themselves add an addon set up with your debrid
-service, by its link, under Settings. That link holds your key; it is kept in `~/.config/kinode/settings.json`, readable
-only by you, and never sent to friends. Torrents without a debrid service are left out.
+service, by its link, under Settings. That link holds your key; it is kept in `~/.config/kinode/settings.json`
+(on Windows `%APPDATA%\kinode\settings.json`), readable only by you, and never sent to friends. Torrents without a debrid service are left out.
 
 **The room**, behind the button with the number of people, shows who is connected to whom, how far ahead everybody is, and how
 much goes where.
@@ -111,7 +136,8 @@ sudo tailscale funnel --bg --https=10000 http://127.0.0.1:8470     # once
 sudo tailscale funnel --https=10000 off                            # when it is no longer wanted
 ```
 
-With another port, name it in the first line and give `--port` to `start.sh`. That needs systemd and Python. Only the friends'
+With another port, name it in the first line and give `--port` to `start.sh`. That needs systemd and Python. On Windows there is
+no `start.sh`: leave out `sudo`, and start `kinode.exe --address https://YOUR-COMPUTER.ts.net:10000` yourself. Only the friends'
 side is reachable that way; the host's page stays on this computer.
 
 Without a tunnel the link is plain `http`, so somebody between you and a friend could see it. Whoever has the link can come in;

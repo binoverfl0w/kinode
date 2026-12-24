@@ -69,7 +69,7 @@ test "the picture is as large as its rate allows, and no larger than the engine 
 
 test "every engine is given what it needs, and software comes last" {
     let all = engines(["/dev/dri/renderD128", "/dev/dri/renderD129"])
-    assert [e.name.clone() for e in all] == ["Vulkan", "NVENC", "VA-API", "VA-API", "x264", "OpenH264"]
+    assert [e.name.clone() for e in all] == ["Vulkan", "NVENC", "VA-API", "VA-API", "Quick Sync", "AMF", "x264", "OpenH264"]
     let film = Source { path: "/f.mkv", title: "", duration: 61034, light: .Pq }
     for e in all {
         let words = encode_words(film, "/d", 0, 0, 20000, e, false)

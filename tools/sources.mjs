@@ -1,9 +1,9 @@
 // What kinode makes of films, links and computers that are not as they should be. Needs no browser.
 //   node tools/sources.mjs          makes its own short films
-// Takes PORT to PORT + 13.
+// Takes PORT to PORT + 17.
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { check, film, ffmpeg, finish, folder, line, port, serve, start, wait } from "./rig.mjs";
+import { check, film, ffmpeg, finish, folder, line, port, serve, start, wait, WINDOWS } from "./rig.mjs";
 
 const PORT = port(8920), own = folder("sources"), clip = own + "/clip.mkv";
 film(clip, 60);
@@ -26,7 +26,7 @@ async function flaky() {
 // No graphics card: found out once, not with every film.
 async function bare() {
   const dir = own + "/bare"; mkdirSync(dir);
-  const k = await start(dir, PORT + 4, ["--address", "127.0.0.1"], { settings: { quality: 20000 }, ffmpeg: `case "$*" in *vulkan*|*nvenc*|*vaapi*) echo "no device" >&2; exit 1;; esac\nexec "$REAL" "$@"` });
+  const k = await start(dir, PORT + 4, ["--address", "127.0.0.1"], { settings: { quality: 20000 }, ffmpeg: `case "$*" in *vulkan*|*nvenc*|*vaapi*|*qsv*|*amf*) echo "no device" >&2; exit 1;; esac\nexec "$REAL" "$@"` });
   const h = await host(k);
   for (let i = 1; i <= 2; i++) { const from = h.got.length; h.say({ t: "open", src: clip }); check(`without a graphics card film ${i} plays`, !!(await h.heard(m => m.t === "film" && m.film.show === i)) && !!(await encoded(h, from))); }
   const used = encodes(k).map(codec);
@@ -78,7 +78,37 @@ async function together() {
   check("several subtitles are fetched at once", all.every(Boolean) && most > 1, { most, got: all.map(Boolean) });
   await k.end(); web.close();
 }
+
+// From a folder up to the top, which on Windows is the list of drives, and down again.
+async function folders() {
+  const dir = own + "/folders", s = WINDOWS ? "\\" : "/"; mkdirSync(dir + "/films/More", { recursive: true });
+  writeFileSync(dir + "/films/Some.mkv", ""); writeFileSync(dir + "/films/notes.txt", "");
+  const k = await start(dir, PORT + 14, ["--address", "127.0.0.1"]), h = await host(k);
+  const look = async at => { const from = h.got.length; h.say({ t: "look", dir: at }); return h.heard(m => m.t === "files" && h.got.indexOf(m) >= from); };
+  const here = await look((dir + "/films").replaceAll("/", s));
+  check("a folder shows its films and folders", here?.films.join() === "Some.mkv" && here.dirs.join() === "More", here);
+  let top = here, steps = 0; while (top?.up && steps++ < 40) top = await look(top.up);
+  check(WINDOWS ? "above everything are the drives" : "the way up ends at /", WINDOWS ? top?.dir === "" && top.dirs.includes("C:") : top?.dir === "/" && top.dirs.includes("usr"), top);
+  if (WINDOWS) { const c = await look("C:\\"); check("and a drive opens", c?.dir === "C:\\" && c.dirs.includes("Windows"), c); }
+  await k.end();
+}
+
+// However much a page is just saying, it hears that the show is over, and does not take it for a broken line.
+async function goodbye() {
+  const dir = own + "/goodbye"; mkdirSync(dir);
+  const k = await start(dir, PORT + 16, ["--address", "127.0.0.1"]), h = await host(k), friends = [];
+  await h.heard(m => m.t === "welcome");
+  for (let i = 0; i < 6; i++) friends.push(await line(invited(h), "F" + i));
+  const talk = setInterval(() => { for (const f of friends) if (f.ws.readyState === 1) for (let i = 0; i < 3; i++) f.say({ t: "ping", c: 1 }); }, 20);
+  await wait(300);
+  const t = Date.now(), clean = await k.end(), took = Date.now() - t;
+  await wait(300); clearInterval(talk);
+  const heard = friends.filter(f => f.last("sorry")).length;
+  check("all hear that the show is over", heard === friends.length, heard);
+  check("and it ends cleanly, and soon", clean && took < 3000, { clean, took });
+}
 const invited = h => { const v = h.last("welcome").invite; return `http://127.0.0.1:${v.port}${v.path}`; };
 
-await Promise.all([flaky, bare, hanging, letters, together].map(f => f().catch(e => check(f.name + " went to its end", false, e.message))));
+// The first three put a shell script in place of FFmpeg.
+await Promise.all([...(WINDOWS ? [] : [flaky, bare, hanging]), letters, together, folders, goodbye].map(f => f().catch(e => check(f.name + " went to its end", false, e.message))));
 finish();

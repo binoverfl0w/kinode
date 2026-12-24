@@ -13,9 +13,9 @@ const before = way => {
 };
 const sit = (name, url, given) => seat(browser, name, url, { before, given });
 const lines = page => page.evaluate(() => kinode.mesh.open().length);
-const count = page => page.evaluate(() => ({ host: kinode.count.host, friends: kinode.count.friends, passed: kinode.mesh?.passed ?? 0, pcs, ready: kinode.player.ready, held: kinode.pieces.whole().length }));
+const count = page => page.evaluate(() => ({ host: kinode.count.host, friends: kinode.count.friends, passed: kinode.mesh?.passed ?? 0, pcs, ready: kinode.player.ready, held: kinode.pieces.whole().length, at: performance.now() }));
 // What each page got and sent within `ms`.
-async function during(pages, ms) { const a = await Promise.all(pages.map(count)); await wait(ms); const b = await Promise.all(pages.map(count)); return b.map((x, i) => ({ host: x.host - a[i].host, friends: x.friends - a[i].friends, passed: x.passed - a[i].passed, ready: x.ready })); }
+async function during(pages, ms) { const a = await Promise.all(pages.map(count)); await wait(ms); const b = await Promise.all(pages.map(count)); return b.map((x, i) => ({ host: x.host - a[i].host, friends: x.friends - a[i].friends, passed: x.passed - a[i].passed, ready: x.ready, took: x.at - a[i].at })); }
 
 // A film running for the host and four friends, of whom Dov wants no lines.
 async function party(on) {
@@ -50,7 +50,7 @@ async function traffic() {
   await bo.evaluate(() => { kinode.circle.share({ limit: 500 }); });
   await wait(1500);
   d = await during(all, 7000);
-  check("a limit is kept to", d[1].passed > 0 && d[1].passed * 8 / 7000 < 650 && d.every(x => x.ready), d);
+  check("a limit is kept to", d[1].passed > 0 && d[1].passed * 8 / d[1].took < 650 && d.every(x => x.ready), d);
   await allow(host, "Cleo", "pass");
   check("the host's switch reaches the friend", await until(cleo, () => !kinode.mesh.gives));
   await wait(1200);

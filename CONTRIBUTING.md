@@ -13,8 +13,10 @@ Bug reports, fixes and ideas are welcome. For anything large, open an issue firs
 | `server/head.blood` | reading requests, and who is let near the page |
 | `server/wire.blood` | what pages and server tell each other; [PROTOCOL.md](PROTOCOL.md) explains it |
 | `server/main.blood` | the command line, and starting up |
+| `server/system.blood` | what differs between Linux and Windows: paths, places, starting programs |
 | `web/` | the page, served as it is: no build step. All files lie side by side, as the server reads no folders in it |
 | `tools/` | whole evenings in real browsers; `tools/rig.mjs` has what they share |
+| `windows/` | the name and icon `build.ps1` gives the program there |
 | `site/` | the landing page, put on GitHub Pages as it is. It never scrolls, so look at it wide, upright and small after a change. `card.png` is its picture for links |
 
 `web/hls.mjs` is hls.js as it is published. Replace it, do not change it.
@@ -23,7 +25,7 @@ Bug reports, fixes and ideas are welcome. For anything large, open an issue firs
 
 The [README](README.md#from-source) says what it takes to build. Then:
 
-    ./build.sh
+    ./build.sh                        # on Windows ./build.ps1
     blood check && blood test .
     node tools/rude.mjs film.mkv      # bad input on the open port; needs only a short film
     node tools/sources.mjs            # links that fail, no graphics card, old subtitles
@@ -40,10 +42,11 @@ The rest need Chrome and puppeteer-core, which lives outside this folder because
     node tools/party.mjs film.mkv     # simulated friends: all well, one blocked, one slow, one late, one leaving, a jump
 
 `KINODE=/path/to/kinode` tries another build, `PORT` moves them (each takes the port after it too), `SHOTS=folder` keeps
-pictures, and `CHROME` is for a browser that is not `/usr/bin/google-chrome-stable`. They are timed, and about 15 simulated
+pictures, and `CHROME` is for another browser than the installed Chrome. They are timed, and about 15 simulated
 viewers at once is what a desktop computer carries.
 
-GitHub runs the tests, `rude.mjs`, `sources.mjs` and the build for each change, but not the browsers. Say in the pull request which you ran.
+GitHub runs the tests, `rude.mjs`, `sources.mjs` and the build for each change on both systems, but of those with browsers only
+`rights.mjs`, on Windows. Say in the pull request which you ran.
 
 ## Changes
 

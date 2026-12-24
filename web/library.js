@@ -10,6 +10,10 @@ const el = (name, attrs = {}, ...kids) => {
 const picture = (src, cls) => { const i = el("img", { alt: "", loading: "lazy", class: cls, src }); i.onerror = () => i.remove(); return i; };
 
 const order = new Intl.Collator("en", { numeric: true }).compare;
+
+// Paths are written as the host's computer does: from `/`, or from `C:\` or `\\server\`. In no folder at all are the drives.
+const slash = dir => dir.startsWith("/") ? "/" : "\\";
+const inside = (dir, name) => { const s = slash(dir); return dir ? (dir.endsWith(s) ? dir : dir + s) + name : name + s; };
 // Whether two files are of one series: up to where they first differ they are the same, and there both have a number, but no year.
 export function kin(a, b) {
   let i = 0;
@@ -235,7 +239,7 @@ export class Library {
   // A film from this computer is on, and this is what lies beside it: the rest of its series follows.
   folder({ dir, film, films }) {
     const after = films.filter(f => kin(f, film) && order(f, film) > 0).sort(order);
-    if (after.length) this.following = after.map(f => ({ name: bare(f), go: async () => this.file((dir.endsWith("/") ? dir : dir + "/") + f, true) }));
+    if (after.length) this.following = after.map(f => ({ name: bare(f), go: async () => this.file(inside(dir, f), true) }));
     this.announce();
     return true;
   }
@@ -272,12 +276,12 @@ export class Library {
 
   files({ dir, up, dirs, films }) {
     this.dir = dir;
-    const at = n => (dir.endsWith("/") ? dir : dir + "/") + n, look = d => this.say({ t: "look", dir: d });
+    const at = n => inside(dir, n), look = d => this.say({ t: "look", dir: d });
     const link = el("input", { placeholder: "https://…", "aria-label": "Link to a film", type: "url" });
     this.draw(el("h2", {}, "On this computer ", el("small", {}, dir)),
-      el("div", { class: "list" }, up && up !== dir ? el("button", { class: "quiet", onclick: () => look(up) }, "↑ One up") : null, dirs.map(d => el("button", { class: "folder", onclick: () => look(at(d)) }, d + "/")),
+      el("div", { class: "list" }, up && up !== dir ? el("button", { class: "quiet", onclick: () => look(up) }, "↑ One up") : null, dirs.map(d => el("button", { class: "folder", onclick: () => look(at(d)) }, d + slash(dir))),
         films.sort(order).map(f => el("div", { class: "choice" }, el("button", { class: "file", onclick: () => this.file(at(f)) }, f), this.later(f, () => this.file(at(f), true))))),
-      films.length ? null : el("p", { class: "hush" }, "No films in this folder."),
+      films.length || !dir ? null : el("p", { class: "hush" }, "No films in this folder."),
       el("h2", {}, "Or a direct link"), el("form", { class: "row", onsubmit: e => { e.preventDefault(); if (link.value.trim()) this.file(link.value.trim()); } }, link, el("button", {}, "Show it")));
   }
 
