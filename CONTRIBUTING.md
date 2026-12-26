@@ -37,6 +37,7 @@ The rest need Chrome and puppeteer-core, which lives outside this folder because
     node tools/evening.mjs            # a made-up addon, a series, subtitles, sound, jumps, chat, a broken line
     node tools/circle.mjs             # the room's switches, by the bytes that then go where
     node tools/pause.mjs              # who may pause, asking, and the chat key
+    node tools/clicks.mjs             # clicks, taps and keys in the player: closing what is open, or pausing
     node tools/rights.mjs             # loading anew, being shown out, running the show, what comes next
     node tools/ending.mjs            # the host's button, closed tabs, and an empty room
     node tools/looks.mjs              # the subtitles' looks, with real Google Fonts; FIREFOX=/usr/bin/firefox for that

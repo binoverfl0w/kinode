@@ -20,9 +20,10 @@ export class Circle {
   constructor(at, say, store) {
     Object.assign(this, { at, say, store, open: false, cards: new Map(), gauges: new Map(), cut: new Set(), called: new Set(), sharing: { way: "all", limit: 0 } });
     try { const s = JSON.parse(store.get("sharing")); if (WAYS[s?.way]) this.sharing = { way: s.way, limit: Math.max(0, Math.round(+s.limit)) || 0 }; } catch {}
-    $("circle-open").onclick = () => this.show(!this.open);
+    // Opened by a key, closing gives the keyboard back to the button. Such a click has no count.
+    $("circle-open").onclick = e => { this.keys = !e.detail; this.show(!this.open); };
     $("circle-close").onclick = () => this.show(false);
-    $("circle").onkeydown = e => { if (e.key === "Escape") { this.show(false); $("circle-open").focus(); } e.stopPropagation(); };
+    $("circle").onkeydown = e => { if (e.key === "Escape") { this.show(false); if (this.keys) $("circle-open").focus(); } e.stopPropagation(); };
     for (const r of document.querySelectorAll("[name=way]")) r.onchange = () => this.share({ way: r.value });
     $("give-limit").onchange = e => this.share({ limit: +e.target.value });
     $("house-mesh").onchange = $("house-lock").onchange = () => say({ t: "house", mesh: $("house-mesh").checked, locked: $("house-lock").checked });

@@ -11,6 +11,10 @@ What people who use kinode will notice, newest first.
 - kinode ends by itself half an hour after everybody has left. `--linger` sets how long, and `--linger 0` keeps it open.
 - HDR films are no longer too dark, and their colours are closer to the edition for ordinary screens.
 - The border around the first film of a row is whole.
+- A click on the film first closes the chat or whatever else is open. Only the next one pauses. Escape does the same outside
+  full screen, where the browser keeps that key for itself.
+- Two clicks for full screen no longer pause the film for everybody on the way. On a phone, a tap shows and hides the buttons.
+- After a button was pressed with the mouse, the space bar pauses instead of pressing it again.
 
 ## 0.2.0
 

@@ -467,12 +467,53 @@ $("full").onclick = full;
 icon("full", "M3 3h7v3H6v4H3zM14 3h7v7h-3V6h-4zM3 14h3v4h4v3H3zM18 14h3v7h-7v-3h4z", "Full screen");
 video.volume = $("volume").value = +(store.get("volume") ?? 1);
 sound();
-video.onclick = () => may("run") && toggle();
+
+// Puts away what lies over the film: the chat and the panels. Says whether there was anything.
+function putAway() {
+  const chat = !$("write").hidden, any = chat || circle.open || looks.open;
+  if (chat) talking(false);
+  if (circle.open) circle.show(false);
+  if (looks.open) looks.show(false);
+  return any;
+}
+
+// A click beside the buttons first puts away what is open, and only with nothing open does it pause. As that stops the film for
+// everybody, it waits a moment for a second click, which means full screen. A finger shows and hides the buttons instead.
+let down = { x: 0, y: 0 }, soon = 0, toggled = false;
+addEventListener("pointerdown", e => { down = { x: e.clientX, y: e.clientY, finger: e.pointerType === "touch", idle: document.body.classList.contains("idle") }; }, true);
+$("hall").onclick = e => {
+  if (!e.target.matches("#film, #bill, #bill *, footer") || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
+  if (e.detail > 1) {
+    if (soon) clearTimeout(soon); else if (toggled) toggle();
+    soon = 0;
+    toggled = false;
+    return;
+  }
+  toggled = false;
+  if (putAway() || e.target !== video) return;
+  if (player?.blocked) return $("note").onclick();
+  if (down.finger) { if (!down.idle && play?.running) document.body.classList.add("idle"); return; }
+  if (may("run")) soon = setTimeout(() => { soon = 0; toggled = true; toggle(); }, 250);
+};
 video.ondblclick = full;
+// The finger that brings the buttons back does not press the one that appears under it.
+$("hall").addEventListener("click", e => { if (down.finger && down.idle && e.target.closest(".veil")) e.stopPropagation(); }, true);
+// Beside a dialog, from the press to the release: a selection may well end out there.
+for (const d of [$("card"), $("tracks")]) {
+  const beside = e => { const b = d.getBoundingClientRect(); return e.target === d && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom); };
+  let began = false;
+  d.onpointerdown = e => { began = beside(e); };
+  d.onclick = e => { if (began && beside(e)) d.close(); };
+}
+// What the mouse pressed does not keep the keyboard, or the space bar would press it again instead of pausing.
+for (const v of document.querySelectorAll(".veil")) v.onmousedown = e => { if (e.target.closest("button")) e.preventDefault(); };
+addEventListener("pointerup", () => { if (["volume", "seek"].includes(document.activeElement?.id)) document.activeElement.blur(); });
 
 addEventListener("keydown", e => {
-  if (looks.open && e.key === "Escape") return looks.show(false);
-  if (circle.open && e.key === "Escape") return circle.show(false);
+  if (e.key === "Escape" && !$("card").open && !$("tracks").open) {
+    if ($("library").hidden) { if (putAway()) return; }
+    else if (e.target.id !== "search" || !e.target.value) return library?.close();
+  }
   if (!me || over || !player || $("card").open || $("tracks").open || !$("library").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   const act = { " ": toggle, k: toggle, f: full, m: () => (video.muted = !video.muted), t: () => talking(true), Enter: () => talking(true), ArrowLeft: () => jump(player.target() - 10), ArrowRight: () => jump(player.target() + 10) }[e.key];
   if (!act || ([" ", "Enter"].includes(e.key) && e.target.tagName === "BUTTON") || (e.key.startsWith("Arrow") && e.target.id === "volume")) return;
@@ -482,7 +523,7 @@ addEventListener("keydown", e => {
 
 let idle;
 const wake = () => { document.body.classList.remove("idle"); clearTimeout(idle); idle = setTimeout(() => { if (play?.running && !looks.open && $("write").hidden && !$("card").open && !$("tracks").open) document.body.classList.add("idle"); }, 2800); };
-for (const e of ["pointermove", "pointerdown", "keydown"]) addEventListener(e, wake);
+for (const e of ["pointermove", "pointerdown", "keydown"]) addEventListener(e, wake, true);
 
 // For the tests, and for anyone looking into a stutter.
 window.kinode = { count, pieces, get mesh() { return mesh; }, get player() { return player; }, get seats() { return seats; }, get film() { return film; }, get play() { return play; }, get library() { return library; }, get ws() { return ws; }, subs, looks, circle, get house() { return house; }, get picture() { return picture; }, get queue() { return queue; }, may, clock, get me() { return me; } };

@@ -75,7 +75,7 @@ h2 { font-size: 22px; font-weight: 900; flex: 1; line-height: 1.2; text-wrap: ba
 #track:has(#seek:enabled)::after { content: ""; position: absolute; top: 3px; left: calc(var(--at, 0) * 100% - 5px); width: 10px; height: 20px; background: var(--bone) }
 #volume { width: 92px; accent-color: var(--bone) }
 #middle { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; pointer-events: none; z-index: 1 }
-#middle > * { pointer-events: auto }
+#middle > button, #note.button { pointer-events: auto }
 #note { background: var(--red); padding: 16px 26px; font-size: 22px; font-weight: 900; text-align: center; max-width: min(80vw, 30ch) }
 #next { font-size: 18px }
 #note.button { cursor: pointer }
