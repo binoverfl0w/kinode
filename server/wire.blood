@@ -62,6 +62,8 @@ pub enum Said {
     Links { links: Vec<SubLink> },
     /// Takes the film off.
     Stop,
+    /// Ends the show for everybody, and this program.
+    End,
     /// Another sound track.
     Audio { n: u64 },
     /// Another rate, and with it another size of picture.
@@ -87,7 +89,7 @@ pub fn Said.gate(s: Said) -> Gate {
         .Sharing { .. } => .Friend
         .Seek { .. } => .With { right: .Jump }
         .Stop | .Audio { .. } | .Quality { .. } | .Next => .With { right: .Run }
-        .Grant { .. } | .House { .. } | .Remove { .. } | .Dress { .. } | .Open { .. } | .Links { .. } | .Queue { .. } | .Settings { .. } | .Look { .. } => .Host
+        .Grant { .. } | .House { .. } | .Remove { .. } | .Dress { .. } | .Open { .. } | .Links { .. } | .Queue { .. } | .Settings { .. } | .Look { .. } | .End => .Host
     }
 }
 

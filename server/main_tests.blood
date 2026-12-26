@@ -4,6 +4,7 @@ test "the command line is read" {
     assert read_wish(["a.mkv"])? == Wish { film: "a.mkv" }
     assert read_wish(["--upload", "20", "a.mkv", "--quality", "2.5", "--port", "9000", "--quiet"])? == Wish { film: "a.mkv", upload: 20.0, quality: 2.5, port: 9000, quiet: true }
     assert read_wish([])? == Wish {}
+    assert read_wish(["--linger", "0"])?.linger == 0.0
     for bad in ["a b", "a --upload", "a --upload lots", "a --upload nan", "a --port 99999", "a --what 1", "a --turn x"] {
         assert (try read_wish(bad.split(" "))).is_err()
     }

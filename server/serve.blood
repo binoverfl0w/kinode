@@ -27,6 +27,8 @@ pub struct Setup {
     secret: str
     host_secret: str
     max_friends: u64
+    /// How long it stays once everybody has left, in ms; 0 is for ever.
+    linger: u64
     /// Where the pieces are.
     dir: str
     near: Vec<str>
@@ -75,6 +77,8 @@ pub struct Server {
     loaded_at: u64 = 0
     /// Everything ever sent to friends, for the curious.
     uploaded: u64 = 0
+    /// The host ended the show.
+    ended: bool = false
 }
 
 /// Lends the number of an open socket to one operation, without closing it.
@@ -110,7 +114,7 @@ priv fn close_raw(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(move 
 
 priv fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
-/// Runs until Ctrl-C, with `first` on if given.
+/// Runs until Ctrl-C, until the host ends the show or until everybody has long left, with `first` on if given.
 pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, host: std.os.Fd, bell: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, WinSystem } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     let room = Room { relays: relays(set.settings.helpers) }
@@ -125,7 +129,7 @@ pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, ho
         let events: Vec<std.sys.PollEvent> = []
         let looked: u64 = 0
         // The bell is not among what the poller waits for, as on Windows nothing can be.
-        while std.sys.Signals.try_recv(bell)? is .None {
+        while !s.ended && std.sys.Signals.try_recv(bell)? is .None {
             let pause: u64 = if s.owes() { 4_000_000 } else { 40_000_000 }
             let _ = std.sys.Poll.wait(mut s.poller, mut events, .Some(pause))?
             let now = ms()
@@ -142,6 +146,10 @@ pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, ho
                 s.mind_errands(mut crew, now)
                 s.mind_cues(crew.encoder is .Some(_), now)
                 s.sweep(now)
+            }
+            if s.set.linger > 0 && s.room.deserted(now) > s.set.linger {
+                std.sys.Stdio.write_out("Everybody has left, so the show is over.\n") ?? ()
+                break
             }
             s.room.tick(now)
             s.room.deal(now)
@@ -175,7 +183,7 @@ pub fn serve(move set: Setup, move first: Option<Source>, friends: std.os.Fd, ho
 
 priv fn Server.shut(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     // So nobody tries to get back in.
-    s.room.tell(0, .Sorry { why: "The show is over. Thank you for coming." })
+    for seat in s.room.seats { s.room.letters.push(Letter { to: seat.id, tell: .Sorry { why: if seat.host { "The show is over. You can close this tab." } else { "The show is over. Thank you for coming." } } }) }
     s.post_letters()
     for c in mut s.conns { if !(c.stage is .Empty) { c.stage = .Leaving } }
     let events: Vec<std.sys.PollEvent> = []
@@ -413,6 +421,7 @@ priv fn Server.obey(mut s: Server, i: u64, said: Said, mut crew: Crew, now: u64)
         .Open { src, title, poster, back, headers } => { s.open(mut crew, Opening { src: src.clone(), title: clean_text(title, 200), poster: picture(poster), back: picture(back), headers: headers.clone() }, now) }
         .Links { links } => { s.more_subs(links) }
         .Stop => { s.take_off(mut crew, FilmCard {}, now) }
+        .End => { s.ended = true }
         .Audio { n } => { s.set_audio(mut crew, n, now) }
         .Settings { settings } => { s.set_settings(mut crew, settings.clone(), now) }
         .Look { dir } => { s.look(id, dir) }

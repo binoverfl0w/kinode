@@ -153,6 +153,7 @@ option { background: var(--bone); color: var(--ink) }
 .ways b { display: block; font-size: 16px }
 .ways input { appearance: none; flex: none; width: 20px; height: 20px; margin: 1px 0 0; border: 3px solid var(--ink); border-radius: 50%; background: #fff8; cursor: pointer }
 .ways input:checked { background: radial-gradient(var(--red) 0 5px, #fff8 6px) }
+#house-end { justify-self: start; margin-top: 8px }
 #give-limit-row { display: grid; gap: 6px }
 #give-limit-row label { font-weight: 900; font-size: 15px }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 15px; cursor: pointer }
@@ -218,16 +219,23 @@ option { background: var(--bone); color: var(--ink) }
 #shelf h2 small { font-size: 14px; font-weight: 500; color: #6d675c; overflow-wrap: anywhere }
 #shelf p { max-width: 70ch }
 #library .hush { color: #6d675c }
-.line { display: flex; gap: 16px; overflow-x: auto; padding: 4px 4px 14px; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--ink) #0000 }
+/* The room around it is for the border of the film one points at, which would be cut off at the edge. */
+.line { display: flex; gap: 16px; overflow-x: auto; padding: 8px 8px 14px; margin: -8px -8px 0; scroll-padding: 0 8px; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--ink) #0000 }
 .line > * { flex: 0 0 var(--card); scroll-snap-align: start }
 .reel { --card: 148px; position: relative }
-.turn { position: absolute; top: 4px; height: calc(var(--card) * 1.5); width: 48px; padding: 10px; z-index: 2; background: #12100ed9 }
+.turn { position: absolute; top: 8px; height: calc(var(--card) * 1.5); width: 48px; padding: 10px; z-index: 2; background: #12100ed9 }
 .turn:hover { background: var(--red) }
 .turn svg { width: 100%; fill: currentColor; display: block }
-.back-turn { left: 0 }
-.on-turn { right: 0 }
+.back-turn { left: -8px }
+.on-turn { right: -8px }
 /* Fingers swipe. */
 @media (pointer: coarse) { .turn { display: none } }
+.end { flex: 0 0 1px; height: 1px }
+.head { display: flex; align-items: baseline; justify-content: space-between; gap: 14px }
+.head .quiet { flex: none; font-size: 14px }
+#shelf > h1 { font-size: clamp(36px, 5vw, 72px); margin-bottom: 18px }
+#shelf > h1 small { font-size: 18px; font-weight: 500; letter-spacing: 0; color: #6d675c }
+#shelf > select { appearance: none; border-radius: 0; border: 3px solid var(--ink); color: inherit; font: inherit; font-weight: 900; padding: 8px 40px 8px 12px; margin-bottom: 20px; background: #fff8 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M0 0h12L6 8z' fill='%2312100e'/%3E%3C/svg%3E") right 13px center / 12px 8px no-repeat }
 .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 20px 16px }
 .poster-box { display: grid; aspect-ratio: 2 / 3; background: #dccfb5; overflow: hidden; position: relative }
 .poster-box > * { grid-area: 1 / 1 }
@@ -242,9 +250,12 @@ option { background: var(--bone); color: var(--ink) }
 .bill > div { position: relative; padding: 32px; display: grid; gap: 10px; text-shadow: 0 1px 12px #000 }
 .bill h1 { font-size: clamp(36px, 5.4vw, 84px); line-height: .95; letter-spacing: -.03em; margin: 0; text-wrap: balance }
 .facts { font-weight: 900 }
-.seasons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px }
-.seasons button { background: none; color: var(--ink); padding: 8px 14px; box-shadow: inset 0 0 0 3px var(--ink) }
-.seasons button[aria-pressed=true], .seasons button:hover { background: var(--ink); color: var(--bone) }
+.leads { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px }
+.leads :is(button, a) { background: none; color: inherit; padding: 2px 0; font-weight: 900; text-decoration: underline 2px; text-underline-offset: .25em; text-shadow: inherit }
+.leads :is(button, a):hover { background: none; text-decoration-color: var(--red); text-decoration-thickness: 4px }
+:is(.seasons, .chips) { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px }
+:is(.seasons, .chips) button { background: none; color: var(--ink); padding: 8px 14px; box-shadow: inset 0 0 0 3px var(--ink) }
+:is(.seasons, .chips) :is(button[aria-pressed=true], button:hover) { background: var(--ink); color: var(--bone) }
 .episodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 20px 16px }
 .episode { background: none; color: var(--ink); padding: 0; text-align: left; display: grid; align-content: start; gap: 6px }
 .episode:hover { background: none; color: var(--red) }
@@ -272,6 +283,8 @@ option { background: var(--bone); color: var(--ink) }
 @media (max-width: 760px) {
   #library > header { flex-wrap: wrap }
   #find { order: 9; flex-basis: 100% }
+  .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px 18px; padding: 0 16px }
+  .chips > * { flex: none }
   .reel { --card: 118px }
   .wall { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)) }
   .stream { grid-template-columns: 1fr }

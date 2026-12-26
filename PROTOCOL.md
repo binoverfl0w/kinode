@@ -43,7 +43,7 @@ beside a local one.
 **A look for the room.** The host's page may send `dress` with how its subtitles look, as JSON the server does not read (1000
 bytes at most; empty takes it back). It is in `welcome` too. Each page checks it and asks its viewer whether to use it.
 
-**Only from the host's side:** `open`, `links` (more subtitles), `settings`, `grant`, `house`, `remove`, `dress`, `look` (folders), `queue`.
+**Only from the host's side:** `open`, `links` (more subtitles), `settings`, `grant`, `house`, `remove`, `dress`, `look` (folders), `queue`, `end`.
 From a friend any of them ends the connection.
 
 **Missing slices.** Somewhat after `dealt`, a page asks friends who hold the piece (`{n, need: [...]}` over the
@@ -67,4 +67,5 @@ clock with `ping` and `pong`, and play up to 3 % faster or slower (pitch and all
 the film should be. `epoch` goes up with each jump, so what was said before it is told apart. The film waits up to 15 s for
 those who had a picture and lost it; then it goes on and they catch up.
 
-`sorry` is the last thing a page hears.
+`sorry` is the last thing a page hears, also when the host says `end`, which ends the program. It ends by itself too, once everybody
+has been gone for `--linger` minutes.

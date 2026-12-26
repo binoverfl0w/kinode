@@ -27,6 +27,11 @@ export class Circle {
     $("give-limit").onchange = e => this.share({ limit: +e.target.value });
     $("house-mesh").onchange = $("house-lock").onchange = () => say({ t: "house", mesh: $("house-mesh").checked, locked: $("house-lock").checked });
     for (const right in FOR_ALL) $(FOR_ALL[right]).onchange = e => say({ t: "grant", id: 0, right, on: e.target.checked });
+    $("house-end").onclick = e => {
+      if (this.ending) return say({ t: "end" });
+      this.ending = setTimeout(() => { this.ending = 0; put(e.target, "End the show"); }, 4000);
+      put(e.target, "Really end it for everybody?");
+    };
     $("house-upload").onchange = e => {
       const upload = Math.round(+e.target.value * 1000), settings = at().settings;
       if (settings && upload >= 500) say({ t: "settings", settings: { ...settings, upload } }); else this.draw();

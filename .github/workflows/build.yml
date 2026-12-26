@@ -97,6 +97,8 @@ jobs:
         run: node tools/sources.mjs
       - name: Watch a film in browsers
         run: node tools/rights.mjs
+      - name: End the show
+        run: node tools/ending.mjs
 
   release:
     if: github.ref_type == 'tag'

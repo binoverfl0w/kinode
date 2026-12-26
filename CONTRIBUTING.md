@@ -38,6 +38,7 @@ The rest need Chrome and puppeteer-core, which lives outside this folder because
     node tools/circle.mjs             # the room's switches, by the bytes that then go where
     node tools/pause.mjs              # who may pause, asking, and the chat key
     node tools/rights.mjs             # loading anew, being shown out, running the show, what comes next
+    node tools/ending.mjs            # the host's button, closed tabs, and an empty room
     node tools/looks.mjs              # the subtitles' looks, with real Google Fonts; FIREFOX=/usr/bin/firefox for that
     node tools/party.mjs film.mkv     # simulated friends: all well, one blocked, one slow, one late, one leaving, a jump
 
@@ -46,7 +47,7 @@ pictures, and `CHROME` is for another browser than the installed Chrome. They ar
 viewers at once is what a desktop computer carries.
 
 GitHub runs the tests, `rude.mjs`, `sources.mjs` and the build for each change on both systems, but of those with browsers only
-`rights.mjs`, on Windows. Say in the pull request which you ran.
+`rights.mjs` and `ending.mjs`, on Windows. Say in the pull request which you ran.
 
 ## Changes
 

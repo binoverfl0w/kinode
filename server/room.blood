@@ -100,6 +100,8 @@ pub struct Room {
     /// Everybody who had a seat, the longest known first.
     people: Vec<Person> = []
     last_who: u64 = 0
+    /// When somebody was last here, if anybody ever was.
+    last_here: Option<u64> = .None
 }
 
 /// Puts `film` on, or takes off what was on. Someone has to press play.
@@ -215,6 +217,12 @@ pub fn Room.leave(mut r: Room, id: u64) {
     for i in 0..r.seats.len() { r.seats[i].links = [l for l in r.seats[i].links if l != id] }
     if r.queue_by == id { r.set_queue(0, []) }
     r.seats_changed = true
+}
+
+/// How long everybody has been gone, in ms. 0 while somebody is here, or as long as nobody has come yet.
+pub fn Room.deserted(mut r: Room, now: u64) -> u64 {
+    if !r.seats.is_empty() { r.last_here = .Some(now) }
+    now.saturating_sub(r.last_here ?? now)
 }
 
 /// Why somebody new with this key is not let in, if so.

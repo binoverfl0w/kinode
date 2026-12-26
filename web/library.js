@@ -38,6 +38,26 @@ function reel(line) {
   return el("div", { class: "reel" }, line, back, on);
 }
 
+// What a catalog can be narrowed to, mostly genres or years; whether it wants one picked; and whether it goes on past its first page.
+const has = (c, name) => (c.extra ?? []).some(e => e.name === name) || !!c.extraSupported?.includes(name);
+const choices = c => (c.extra ?? []).find(e => e.name === "genre")?.options ?? c.genres ?? [];
+const demands = c => [...new Set([...(c.extra ?? []).filter(e => e.isRequired).map(e => e.name), ...(c.extraRequired ?? [])])];
+
+// Calls `more` whenever the end of `list` comes near, as long as that says there is more.
+function endless(list, end, more) {
+  let busy = false;
+  const watch = new IntersectionObserver(async seen => {
+    if (busy || !seen.at(-1).isIntersecting) return;
+    busy = true;
+    const on = await more();
+    busy = false;
+    // Looks again, as what came may not have filled the window.
+    watch.unobserve(end);
+    if (on) watch.observe(end); else end.remove();
+  }, { root: list, rootMargin: "600px" });
+  watch.observe(end);
+}
+
 export class Library {
   constructor(root, say) {
     Object.assign(this, { root, say, settings: null, addons: [], back: [], waiting: null });
@@ -60,15 +80,30 @@ export class Library {
 
   // Shows a view. `fresh` starts over; otherwise the way back is kept.
   go(view, fresh = false) {
-    if (fresh) this.back = []; else if (this.now) this.back.push([this.now, this.root.scrollTop]);
-    this.now = view;
-    this.root.scrollTop = 0;
-    view();
+    if (fresh) this.back = []; else if (this.now) this.back.push({ view: this.now, whole: this.whole === this.now && this.drawn === this.now, top: this.root.scrollTop, kids: [...this.shelf.childNodes], lines: [...this.shelf.querySelectorAll(".line")].map(l => [l, l.scrollLeft]) });
+    this.show(view);
   }
 
-  return() { const last = this.back.pop(); if (!last) return; this.now = last[0]; Promise.resolve(last[0]()).then(() => (this.root.scrollTop = last[1])); }
+  async show(view) {
+    this.now = view;
+    this.whole = null;
+    this.root.scrollTop = 0;
+    await view();
+    if (this.now === view) this.whole = view;
+  }
 
-  draw(...kids) { this.shelf.replaceChildren(...[this.back.length ? el("button", { class: "quiet", onclick: () => this.return() }, "← Back") : null, ...kids].flat().filter(Boolean)); }
+  // Back to a view as it was left, with all that had been loaded there. One that was not finished is made again.
+  return() {
+    const last = this.back.pop();
+    if (!last) return;
+    if (!last.whole) return this.show(last.view);
+    this.now = this.whole = this.drawn = last.view;
+    this.shelf.replaceChildren(...last.kids);
+    this.root.scrollTop = last.top;
+    for (const [line, left] of last.lines) line.scrollTo({ left, behavior: "instant" });
+  }
+
+  draw(...kids) { this.drawn = this.now; this.shelf.replaceChildren(...[this.back.length ? el("button", { class: "quiet", onclick: () => this.return() }, "← Back") : null, ...kids].flat().filter(Boolean)); }
 
   // Addons
 
@@ -105,29 +140,89 @@ export class Library {
     this.draw(el("p", { class: "hush" }, "Fetching the shelves…"));
     await this.ready;
     if (this.now !== view) return;
-    const need = c => (c.extra ?? []).filter(e => e.isRequired).length + (c.extraRequired?.length ?? 0);
-    const rows = this.catalogs(c => !need(c)).slice(0, 12);
+    // One that wants a genre or year picked shows its first.
+    const rows = this.catalogs(c => demands(c).every(d => d === "genre" && choices(c).length)).slice(0, 12);
     if (!rows.length) return this.draw(el("h2", {}, "No shelves yet"), el("p", {}, "Add a Stremio addon that has films, such as Cinemeta, under Settings. Films on this computer work without any."));
-    this.draw(rows.map(({ a, c }) => this.row(`${c.name ?? c.id}`, kind(c.type), () => this.ask(a, "catalog", c.type, c.id))));
+    const genres = [...new Set(rows.flatMap(({ c }) => demands(c).length ? [] : choices(c)))];
+    this.draw(genres.length ? el("nav", { class: "chips", "aria-label": "Genres" }, genres.map(g => el("button", { onclick: () => this.go(() => this.genre(g)) }, g))) : null,
+      rows.map(({ a, c }) => this.shelfRow(a, c, demands(c).length ? choices(c)[0] : null)));
+  }
+
+  shelfRow(a, c, genre) {
+    return this.row(c.name ?? c.id, [kind(c.type), genre].filter(Boolean).join(", "), this.pages(a, c, genre), { all: has(c, "skip") || choices(c).length ? () => this.wall(a, c, genre) : null });
+  }
+
+  // Everything of one genre, shelf by shelf.
+  async genre(g) {
+    const view = this.now;
+    await this.ready;
+    if (this.now !== view) return;
+    const rows = this.catalogs(c => choices(c).includes(g) && demands(c).every(d => d === "genre"));
+    this.draw(el("h1", {}, g), rows.length ? rows.map(({ a, c }) => this.shelfRow(a, c, g)) : el("p", {}, "None of your addons has a shelf for this."));
+  }
+
+  // All of one shelf, as far down as one cares to go.
+  wall(a, c, genre) {
+    const all = choices(c), must = demands(c).includes("genre"), box = el("div");
+    const pick = g => {
+      genre = g;
+      for (const b of chips?.children ?? []) b.setAttribute("aria-pressed", b.value === (g ?? ""));
+      box.replaceChildren(this.row("", "", this.pages(a, c, g), { wide: true, all: null }));
+    };
+    const options = [...(must ? [] : [["", "All"]]), ...all.map(g => [g, g])];
+    // A hundred years are too many for buttons.
+    const chips = all.length && all.length <= 30 ? el("nav", { class: "chips", "aria-label": "Genres" }, options.map(([value, name]) => el("button", { value, onclick: () => pick(value || null) }, name))) : null;
+    const list = all.length > 30 ? el("select", { "aria-label": "Which", onchange: () => pick(list.value || null) }, options.map(([value, name]) => el("option", { value, selected: value === (genre ?? "") }, name))) : null;
+    this.draw(el("h1", {}, c.name ?? c.id, " ", el("small", {}, kind(c.type))), chips, list, box);
+    pick(genre);
+  }
+
+  // The pages of a catalog, one at each call, and null after the last.
+  pages(a, c, genre, extra = {}) {
+    let skip = 0;
+    return async () => {
+      if (skip === null) return null;
+      const d = await this.ask(a, "catalog", c.type, c.id, { ...(genre ? { genre } : {}), ...extra, ...(skip ? { skip } : {}) }), metas = d.metas ?? [];
+      skip = metas.length && has(c, "skip") && d.hasMore !== false ? skip + metas.length : null;
+      return metas;
+    };
   }
 
   async results(q) {
+    this.search.value = q;
     const view = this.now;
     await this.ready;
     if (this.now !== view) return;
     const rows = this.catalogs(c => (c.extra ?? []).some(e => e.name === "search") || c.extraSupported?.includes("search"));
     if (!rows.length) return this.draw(el("h2", {}, "Nothing here can be searched"), el("p", {}, "Add a Stremio addon with search, such as Cinemeta, under Settings."));
-    const found = rows.map(({ a, c }) => this.row(kind(c.type), a.manifest.name, () => this.ask(a, "catalog", c.type, c.id, { search: q }), true));
+    const found = rows.map(({ a, c }) => this.row(kind(c.type), a.manifest.name, once(() => this.ask(a, "catalog", c.type, c.id, { search: q })), { wide: true }));
     const none = el("p", { hidden: true }, `Nothing found for “${q}”.`);
     this.draw(none, found);
     await Promise.all(found.map(f => f.done));
     none.hidden = found.some(f => !f.hidden);
   }
 
-  row(name, note, fetch, wide = false) {
-    const line = el("div", { class: wide ? "wall" : "line" }, Array.from({ length: 8 }, () => el("span", { class: "poster-box" })));
-    const r = el("section", {}, el("h2", {}, name, " ", el("small", {}, note)), wide ? line : reel(line));
-    r.done = fetch().then(d => { const all = (d.metas ?? []).slice(0, wide ? 40 : 50); if (!all.length) r.hidden = true; line.replaceChildren(...all.map(m => this.poster(m))); }, e => line.replaceChildren(el("p", { class: "hush" }, why(e))));
+  // `next` gives one page of films at each call, and null when there are no more. `all` opens the whole shelf.
+  row(name, note, next, { wide = false, all = null } = {}) {
+    const line = el("div", { class: wide ? "wall" : "line" }, Array.from({ length: 8 }, () => el("span", { class: "poster-box" }))), end = el("i", { class: "end", "aria-hidden": "true" });
+    const r = el("section", {}, name ? el("div", { class: "head" }, el("h2", {}, name, " ", el("small", {}, note)), all ? el("button", { class: "quiet", "aria-label": `See all: ${name}, ${note}`, onclick: () => this.go(all) }, "See all") : null) : null, wide ? line : reel(line));
+    const seen = new Set();
+    const more = async () => {
+      let metas;
+      try { metas = await next(); } catch (e) { if (!seen.size) line.replaceChildren(); end.before(el("p", { class: "hush" }, why(e))); return false; }
+      const fresh = (metas ?? []).filter(m => m.id && !seen.has(m.id) && seen.add(m.id));
+      end.before(...fresh.map(m => this.poster(m)));
+      // A page of nothing new would have it ask for ever.
+      return fresh.length > 0;
+    };
+    r.done = (async () => {
+      let metas;
+      try { metas = await next(); } catch (e) { return line.replaceChildren(el("p", { class: "hush" }, why(e))); }
+      for (const m of metas ?? []) seen.add(m.id);
+      if (!seen.size) return wide && !name ? line.replaceChildren(el("p", { class: "hush" }, "Nothing here.")) : (r.hidden = true);
+      line.replaceChildren(...metas.map(m => this.poster(m)), end);
+      endless(wide ? this.root : line, end, more);
+    })();
     return r;
   }
 
@@ -144,12 +239,12 @@ export class Library {
     for (const a of full ? [] : this.able("meta", m.type, m.id)) { try { full = (await this.ask(a, "meta", m.type, m.id)).meta; if (full) break; } catch {} }
     if (this.now !== view) return;
     m.full = full = { ...m, ...full };
-    const back = full.background ?? full.poster, facts = [full.releaseInfo ?? full.year, full.runtime, full.imdbRating && `IMDb ${full.imdbRating}`, (full.genres ?? full.genre)?.slice(0, 3).join(", ")].filter(Boolean).join("  ·  ");
-    const head = el("div", { class: "bill" }, back ? picture(back, "back") : null, el("div", {}, el("h1", {}, full.name), el("p", { class: "facts" }, facts), full.description ? el("p", {}, full.description) : null));
+    const back = full.background ?? full.poster, facts = [full.releaseInfo ?? full.year, full.runtime, full.imdbRating && `IMDb ${full.imdbRating}`, ].filter(Boolean).join("  ·  ");
+    const head = el("div", { class: "bill" }, back ? picture(back, "back") : null, el("div", {}, el("h1", {}, full.name), el("p", { class: "facts" }, facts), full.description ? el("p", {}, full.description) : null, this.ways(full)));
     const videos = (full.videos ?? []).filter(v => v.id);
     if (videos.length < 2 && m.type !== "series") {
       const list = el("div", { class: "streams" });
-      this.draw(head, list);
+      this.draw(head, list, this.like(full));
       return this.streams(list, { m: full, video: null, id: full.behaviorHints?.defaultVideoId ?? videos[0]?.id ?? m.id });
     }
     const seasons = [...new Set(videos.map(v => v.season ?? 1))].sort((a, b) => (a || 1e9) - (b || 1e9)), eps = el("div", { class: "episodes" }), tabs = el("div", { class: "seasons" });
@@ -160,8 +255,32 @@ export class Library {
         el("span", { class: "still" }, v.thumbnail ? picture(v.thumbnail) : null), el("b", {}, `${v.episode ?? v.number ?? ""}  ${v.name ?? v.title ?? ""}`), v.released && new Date(v.released) > new Date() ? el("small", {}, "not out yet") : null)));
     };
     tabs.append(...seasons.map(s => el("button", { value: s, onclick: () => show(s) }, s ? `Season ${s}` : "Specials")));
-    this.draw(head, tabs, eps);
+    this.draw(head, tabs, eps, this.like(full));
     show(m.season ?? seasons[0]);
+  }
+
+  // Where else a film leads: its genres, its people, its trailer.
+  ways(full) {
+    const of = (names, ...own) => [...new Set([names ?? [], (full.links ?? []).filter(l => own.includes(l.category?.toLowerCase())).map(l => l.name)].flat().flatMap(n => String(n).split(/,\s*/)).filter(Boolean))].slice(0, 6);
+    const line = (label, names, go) => names.length ? el("p", { class: "leads" }, label ? el("span", {}, label) : null, names.map(n => el("button", { onclick: () => this.go(() => go(n)) }, n))) : null;
+    const trailer = (full.trailers ?? []).map(t => t.source).find(s => /^[\w-]{6,20}$/.test(s ?? ""));
+    const known = this.catalogs(c => !demands(c).length).flatMap(({ c }) => choices(c));
+    return [line("", of(full.genres ?? full.genre, "genres").filter(g => known.includes(g)), g => this.genre(g)),
+      line("By", of(full.director, "directors"), n => this.results(n)), line("With", of(full.cast, "cast"), n => this.results(n)),
+      trailer ? el("p", { class: "leads" }, el("a", { href: `https://www.youtube.com/watch?v=${trailer}`, target: "_blank", rel: "noreferrer" }, "Trailer")) : null];
+  }
+
+  // Films of the same genres, those that share the most of them first.
+  like(full) {
+    const mine = [full.genres ?? full.genre ?? []].flat().slice(0, 4);
+    const from = this.catalogs(c => c.type === full.type && !demands(c).length && mine.some(g => choices(c).includes(g)))[0];
+    if (!from) return null;
+    const asked = mine.filter(g => choices(from.c).includes(g));
+    return this.row("More like this", kind(full.type), once(async () => {
+      const got = await Promise.allSettled(asked.map(genre => this.ask(from.a, "catalog", from.c.type, from.c.id, { genre }))), by = new Map();
+      for (const m of got.flatMap(g => g.value?.metas ?? [])) if (m.id !== full.id) by.set(m.id, { m, n: (by.get(m.id)?.n ?? 0) + 1 });
+      return { metas: [...by.values()].sort((a, b) => b.n - a.n).slice(0, 40).map(x => x.m) };
+    }));
   }
 
   episode(full, v) {
@@ -178,7 +297,10 @@ export class Library {
       const box = el("section", {}, el("h2", {}, a.manifest.name), el("p", { class: "hush" }, "Asking…"));
       this.ask(a, "stream", what.m.type, what.id).then(d => {
         const all = d.streams ?? [], good = all.filter(s => /^https?:/.test(s.url ?? "")), other = all.length - good.length;
-        box.replaceChildren(el("h2", {}, a.manifest.name), ...good.slice(0, 80).map(s => el("div", { class: "choice" }, el("button", { class: "stream", onclick: () => this.play(a, s, what) }, el("b", {}, s.name ?? "Play"), el("span", {}, s.description ?? s.title ?? "")), this.later(nameOf(what), () => this.play(a, s, what, true)))),
+        const rows = good.slice(0, 80).map(s => el("div", { class: "choice" }, el("button", { class: "stream", onclick: () => this.play(a, s, what) }, el("b", {}, s.name ?? "Play"), el("span", {}, s.description ?? s.title ?? "")), this.later(nameOf(what), () => this.play(a, s, what, true))));
+        const rest = rows.splice(12);
+        const others = rest.length ? el("button", { class: "quiet", onclick: () => others.replaceWith(...rest) }, `Show ${rest.length} more`) : null;
+        box.replaceChildren(el("h2", {}, a.manifest.name), ...rows, ...(others ? [others] : []),
           ...(good.length ? [] : [el("p", {}, all.length ? "" : "It has nothing for this one.")]), ...(other ? [el("p", { class: "hush" }, `${other} more ${other > 1 ? "are" : "is"} left out: torrents without a debrid service, or pages to open elsewhere.`)] : []));
       }, e => box.replaceChildren(el("h2", {}, a.manifest.name), el("p", { class: "hush" }, why(e))));
       return box;
@@ -335,6 +457,8 @@ export class Library {
   }
 }
 
+// A single page, for `row`.
+const once = ask => { let asked = false; return async () => { if (asked) return null; asked = true; return (await ask()).metas ?? []; }; };
 const kind = t => ({ movie: "Films", series: "Series", tv: "TV", channel: "Channels", anime: "Anime" })[t] ?? t;
 const episodeName = v => `${v.season ? `S${v.season} ` : ""}E${v.episode ?? v.number ?? "?"}${v.name ?? v.title ? ` · ${v.name ?? v.title}` : ""}`;
 const nameOf = what => what.video ? `${what.m.name} · ${episodeName(what.video)}` : what.m.name;

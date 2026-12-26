@@ -24,7 +24,13 @@ let reads = 0;
 const addon = createServer((q, r) => {
   const path = decodeURIComponent(q.url), json = o => { r.setHeader("access-control-allow-origin", "*"); r.setHeader("content-type", "application/json"); r.end(JSON.stringify(o)); };
   if (!path.startsWith("/" + KEY)) return r.writeHead(404).end();
-  if (path.endsWith("/manifest.json")) return json({ id: "test", version: "1.0.0", name: "Lantern", description: "Made-up films", types: ["series", "movie"], resources: ["catalog", "meta", "stream", "subtitles"], idPrefixes: ["tt99"], catalogs: [{ type: "series", id: "all", name: "Lantern", extra: [{ name: "search" }] }] });
+  if (path.endsWith("/manifest.json")) return json({ id: "test", version: "1.0.0", name: "Lantern", description: "Made-up films", types: ["series", "movie"], resources: ["catalog", "meta", "stream", "subtitles"], idPrefixes: ["tt99"], catalogs: [{ type: "series", id: "all", name: "Lantern", extra: [{ name: "search" }] }, { type: "movie", id: "reels", name: "Reels", extra: [{ name: "genre", options: ["Noir", "Farce"] }, { name: "skip" }] }, { type: "movie", id: "years", name: "Years", extra: [{ name: "genre", options: ["2020", "2019"], isRequired: true }] }] });
+  if (path.includes("/catalog/movie/")) {
+    const id = path.includes("/years/") ? "years" : "reels", genre = /genre=(\w+)/.exec(path)?.[1], from = +(/skip=(\d+)/.exec(path)?.[1] ?? 0), all = genre ? 60 : 120;
+    if (id === "years" && !genre) return r.writeHead(400).end();
+    return json({ metas: Array.from({ length: Math.max(0, Math.min(50, all - from)) }, (_, i) => ({ id: `tt99${id}${genre ?? ""}${from + i}`, type: "movie", name: `${genre ?? "Reel"} ${from + i + 1}` })) });
+  }
+  if (path.includes("/meta/movie/")) return json({ meta: { id: path.split("/").pop().replace(".json", ""), type: "movie", name: "A reel", genres: ["Noir", "Unheard of"], director: ["Ida Night"] } });
   if (path.includes("/catalog/")) return json({ metas: [{ id: "tt99", type: "series", name: "Night Trains" }] });
   if (path.includes("/meta/")) return json({ meta: { id: "tt99", type: "series", name: "Night Trains", description: "Two people, one lantern.", videos: [video(2), video(1)] } });
   if (path.includes("/stream/")) return json({ streams: [{ name: "Torrent", infoHash: "00" }, { name: "Lantern\n720p", description: "Night.Trains.mkv\n140 MB", url: `http://127.0.0.1:${PORT + 5}/${KEY}/film/${path.includes("1:2") ? 2 : 1}.mkv`, behaviorHints: { bingeGroup: "x", filename: "Night.Trains.mkv", proxyHeaders: { request: { "X-Lantern": "lit" } } } }, { name: "Broken", url: `http://127.0.0.1:${PORT + 5}/${KEY}/gone.mkv` }] });
@@ -63,6 +69,25 @@ try {
   // On Windows it is the folder of the user's settings that keeps others out.
   check("the addon is kept, for nobody else to read", readFileSync(file, "utf8").includes(KEY) && (WINDOWS || (statSync(file).mode & 0o77) === 0));
   await shot(host, "settings");
+  // The shelves, all the way down and back.
+  const titles = () => host.evaluate(() => document.querySelectorAll("#shelf .film").length), down = () => host.evaluate(() => { const l = document.querySelector("#library"); l.scrollTop = l.scrollHeight; });
+  await tap(host, "#mark");
+  await until(host, () => document.querySelectorAll("#shelf section").length === 3 && [...document.querySelectorAll("#shelf .film")].some(f => f.title === "2020 1"));
+  check("a shelf that wants a year shows its first", true);
+  check("the border of the first film is not cut off", await host.evaluate(() => { const [l, f] = [".line", ".film .poster-box"].map(s => document.querySelector(s).getBoundingClientRect()); return f.left - l.left >= 5 && f.top - l.top >= 5; }));
+  await host.evaluate(() => document.querySelector("[aria-label^='See all: Reels']").click());
+  await until(host, () => document.querySelectorAll(".wall .film").length >= 50);
+  for (let i = 0; i < 20 && await titles() < 120; i++) { await down(); await wait(100); }
+  check("a shelf goes on to its end", await titles() === 120, await titles());
+  await down();
+  const deep = await host.$eval("#library", l => l.scrollTop);
+  await press(host, "Reel 118"); await until(host, () => document.querySelector(".leads"));
+  check("a film leads to its genres and people, if there is a shelf for them", await host.evaluate(() => [...document.querySelectorAll(".leads button")].map(b => b.textContent).join() === "Noir,Ida Night"));
+  await until(host, () => document.querySelectorAll(".line .film").length > 30);
+  await press(host, "← Back");
+  check("and back is where one was", await titles() === 120 && Math.abs(await host.$eval("#library", l => l.scrollTop) - deep) < 5, [await titles(), deep]);
+  await press(host, "Farce"); await until(host, () => document.querySelector(".wall .film")?.title === "Farce 1");
+  check("a shelf by genre", true);
   await host.type("#search", "night"); await host.keyboard.press("Enter");
   await press(host, "Night Trains"); await press(host, "The Lantern");
   await until(host, () => document.querySelector(".stream"));

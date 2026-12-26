@@ -2,6 +2,16 @@
 
 What people who use kinode will notice, newest first.
 
+## Unreleased
+
+- The shelves go deeper. They open with all genres, rows go on as you scroll, and "See all" shows a whole shelf by genre or year.
+  A film's page leads on to its genres, its people, its trailer and films like it.
+- "Back" returns to where you were on a shelf, with everything still there.
+- "End the show", for the host, in the room panel. Before, only stopping the program did that.
+- kinode ends by itself half an hour after everybody has left. `--linger` sets how long, and `--linger 0` keeps it open.
+- HDR films are no longer too dark, and their colours are closer to the edition for ordinary screens.
+- The border around the first film of a row is whole.
+
 ## 0.2.0
 
 - Runs on Windows 10 and 11 too. This is new and has not yet seen many computers.

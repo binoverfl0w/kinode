@@ -13,13 +13,14 @@ What is not given here is as you last set it on your page.
   --turn URL,USER,PASSWORD
                       a TURN server for friends whose networks allow no direct lines
   --seats N           how many friends at most (default 8)
+  --linger MINUTES    how long it stays once everybody has left (default 30; 0 is for ever)
   --quiet             does not open your browser
   --help              says this
 
 """
 
 @derive(std.Eq, std.Show)
-pub struct Wish { film: str = "", upload: f64 = 0.0, quality: f64 = 0.0, port: u64 = 8470, address: str = "", seats: u64 = 8, turn: str = "", quiet: bool = false }
+pub struct Wish { film: str = "", upload: f64 = 0.0, quality: f64 = 0.0, port: u64 = 8470, address: str = "", seats: u64 = 8, linger: f64 = 30.0, turn: str = "", quiet: bool = false }
 
 pub struct BadWish { why: str }
 
@@ -43,6 +44,7 @@ pub fn read_wish(args: Vec<str>) -> Wish fails { BadWish } {
             "--quality" => w.quality = number(word, value, 0.3, 40.0)?
             "--port" => w.port = number(word, value, 1.0, 65534.0)?.to_u64()
             "--seats" => w.seats = number(word, value, 1.0, 30.0)?.to_u64()
+            "--linger" => w.linger = number(word, value, 0.0, 100000.0)?
             "--address" => w.address = value.clone()
             "--turn" => {
                 if !value.starts_with("turn") || read_helper(value) is .None { fail BadWish { why: "--turn is written turn:host:port,user,password" } }
@@ -140,6 +142,7 @@ priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
         secret: secret()?
         host_secret: host_secret.clone()
         max_friends: wish.seats
+        linger: (wish.linger * 60000.0).to_u64()
         dir: workshop(places.cache, secret()?)?
         near: near()
         assets: assets()?
@@ -149,7 +152,7 @@ priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     let link = "http://127.0.0.1:${wish.port + 1}/$host_secret/"
     say("\nYour seat:  $link")
     say("The link for friends is on that page. They must be able to reach port ${wish.port}.")
-    say("Ctrl-C ends the show.\n")
+    say("Ctrl-C ends the show, and so does the button on your page, under who is here.\n")
     if !wish.quiet { open_page(link) }
     serve(move set, move first, friends, host, bell)?
 }

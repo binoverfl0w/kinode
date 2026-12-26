@@ -485,3 +485,17 @@ test "who may not pause asks the host instead" {
     r.pause_by(2, 7000)
     assert r.wanted
 }
+
+test "a room is deserted once all have left, not before anybody came" {
+    let r = Room {}
+    assert r.deserted(90_000) == 0
+    let a = r.join("a", "", true, 100_000, .None)
+    let b = r.join("b", "", false, 100_000, .None)
+    assert r.deserted(200_000) == 0
+    r.leave(a)
+    assert r.deserted(300_000) == 0
+    r.leave(b)
+    assert r.deserted(360_000) == 60_000
+    let _ = r.join("a", "", true, 400_000, .None)
+    assert r.deserted(400_000) == 0
+}

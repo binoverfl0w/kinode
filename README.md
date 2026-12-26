@@ -56,7 +56,7 @@ Unpack `kinode-VERSION-windows-x86_64.zip` and double-click `kinode.exe` in it, 
 
 - The program is not signed, so Windows may warn you the first time: **More info**, then **Run anyway**.
 - Its firewall asks whether kinode may use the network. Friends only get in if you allow it.
-- The show ends with Ctrl-C, or when you close kinode's window.
+- Closing kinode's window ends the show as well.
 
 ### Is it the real one?
 
@@ -80,6 +80,10 @@ On Windows it also needs PowerShell 7 and Visual Studio's C++ tools; `./build.ps
 
 Your seat opens in your browser. Press **Invite friends** there and send them the link. You have the controls:
 play, pause and jump, for everyone at once. Space, arrow keys, F, M and T (chat) work.
+
+To finish, open the room at the top right and press **End the show**. Everybody is told, the link stops working and the film's pieces are
+cleared away. Closing your tab only takes you out: friends can watch on, and your link takes you back. Once everybody has left, kinode
+ends by itself after half an hour. Ctrl-C ends it too, or `systemctl --user stop kinode` after `start.sh`.
 
 **Films** opens the shelves: search and browse Stremio addons, look through this computer, or paste a direct link.
 Cinemeta (titles) and OpenSubtitles are there from the start. For the films themselves add an addon set up with your debrid
@@ -119,6 +123,8 @@ evening:
 - `--quality 4`: picture quality in Mbit/s. Every friend also uploads up to about this much times (friends − 1) / friends.
 - `--turn turn:HOST:PORT,USER,PASSWORD`: one more TURN server, for friends whose networks allow no direct lines. Without one it
   still works: they get the film straight from you, which costs you one more copy each.
+
+- `--linger 30`: how many minutes kinode stays once everybody has left. 0 is for ever.
 
 `kinode --help` lists the rest.
 
@@ -163,6 +169,7 @@ ssh -N -L 8471:127.0.0.1:8471 you@your.server.example
 - Without `--address` the friends' link would show the laptop's address. Friends need TCP 8470 of the server; leave 8471 closed.
 - *This computer* under Films is the server. Your own copy of the film now takes some of its upload, which kinode does not count: set
   the upload lower by what `--quality` says.
+- kinode ends half an hour after everybody has left. If it should always be there, add `--linger 0`.
 - The server fetches the films, but your laptop asks the addons for them. A debrid service that allows only one address may mind.
 
 ## Good to know

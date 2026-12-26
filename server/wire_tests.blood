@@ -17,7 +17,7 @@ test "rights are words, and only one changes at a time" {
 }
 
 test "what is private on the host's computer is for the host alone, whatever rights somebody has" {
-    for said in ["open\",\"src\":\"/etc/passwd", "look\",\"dir\":\"/", "dress\",\"look\":\""] {
+    for said in ["end\",\"x\":\"", "open\",\"src\":\"/etc/passwd", "look\",\"dir\":\"/", "dress\",\"look\":\""] {
         assert std.json.decode<Said>("{\"t\":\"$said\"}")?.gate() == .Host
     }
     assert Said.Settings { settings: Settings {} }.gate() == .Host && Said.Grant { id: 1, right: .Run, on: true }.gate() == .Host
