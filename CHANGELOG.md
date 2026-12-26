@@ -2,7 +2,7 @@
 
 What people who use kinode will notice, newest first.
 
-## Unreleased
+## 0.2.1
 
 - The shelves go deeper. They open with all genres, rows go on as you scroll, and "See all" shows a whole shelf by genre or year.
   A film's page leads on to its genres, its people, its trailer and films like it.
