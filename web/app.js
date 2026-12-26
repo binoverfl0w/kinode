@@ -129,7 +129,7 @@ async function enter(m) {
     $("hall").hidden = false;
     setInterval(ping, 2000);
     pieces.onwhole = () => { mesh?.tell({ have: pieces.whole() }); report(); };
-    for (const id of ["invite", "shelves", "end-open"]) $(id).hidden = !m.host;
+    for (const id of ["invite", "shelves"]) $(id).hidden = !m.host;
     if (m.host) invite(m);
   }
   if (!m.host) {
@@ -173,6 +173,8 @@ function setFilm(card, now) {
   player?.destroy();
   player = null;
   encoded = { from: 0, to: 0 };
+  $("stop").close();
+  if (!film.show && !film.title) goOn = false;
   if (other) { subs.reset(); wasReady = false; stops = []; }
   if (film.show) {
     player = new Player(video, film, pieces, clock);
@@ -187,6 +189,12 @@ function setFilm(card, now) {
   if (film.back || film.poster) $("back").src = film.back || film.poster; else $("back").removeAttribute("src");
   $("length").textContent = time(film.duration / 1000);
   $("seek").max = film.duration / 1000;
+  if (!player) {
+    $("now").textContent = time(0);
+    $("seek").value = 0;
+    $("track").style.setProperty("--at", 0);
+    for (const id of ["ready", "held", "done"]) $(id).style.width = 0;
+  }
   setPlay(now);
   if (other && film.show) {
     usualSubs();
@@ -219,6 +227,7 @@ function drawPlay() {
   if (!me || !play) return;
   $("play").hidden = !may("run") && (!begun() || (!play.wanted && !may("pause")));
   $("seek").disabled = !mayJump();
+  $("stop-open").hidden = !may("run") || (!film.show && !film.title);
   $("play").disabled = !film.show;
   icon("play", play.wanted ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M6 3l15 9-15 9z", !play.wanted ? "Play" : may("pause") ? "Pause" : "Ask for a pause");
   $("play").title = $("play").getAttribute("aria-label");
@@ -438,7 +447,10 @@ function publicAddress(relays) {
 }
 
 $("invite").onclick = () => $("card").showModal();
-$("end-open").onclick = () => $("end").showModal();
+// In the middle of a film it asks first. The host then gets to pick the next one.
+$("stop-open").onclick = () => begun() ? $("stop").showModal() : stopFilm();
+$("stop-sure").onclick = () => stopFilm();
+function stopFilm() { say({ t: "stop" }); library?.open(); }
 $("end-sure").onclick = () => say({ t: "end" });
 $("copy").onclick = async () => {
   $("link").select();
@@ -449,7 +461,7 @@ $("copy").onclick = async () => {
 
 // Controls
 
-const dialogs = [$("card"), $("tracks"), $("end")], asking = () => dialogs.some(d => d.open);
+const dialogs = [$("card"), $("tracks"), $("stop"), $("end")], asking = () => dialogs.some(d => d.open);
 const icon = (id, d, label) => { $(id).querySelector("path").setAttribute("d", d); $(id).setAttribute("aria-label", label); };
 const toggle = () => {
   if (!me || !film.show || (!may("run") && !begun())) return;

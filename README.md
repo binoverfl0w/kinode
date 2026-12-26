@@ -81,9 +81,12 @@ On Windows it also needs PowerShell 7 and Visual Studio's C++ tools; `./build.ps
 Your seat opens in your browser. Press **Invite friends** there and send them the link. You have the controls:
 play, pause and jump, for everyone at once. Space, arrow keys, F, M and T (chat) work.
 
-To finish, press **End the show** at the top right. Everybody is told, the link stops working and the film's pieces are
+**Stop the film** at the top right takes it off for everybody. The room stays open and the link the same, so one start is good for as many
+films as you like.
+
+To finish, press **Close kinode** under Films, Settings. Everybody is told, the link stops working and the film's pieces are
 cleared away. Closing your tab only takes you out: friends can watch on, and your link takes you back. Once everybody has left, kinode
-ends by itself after half an hour. Ctrl-C ends it too, or `systemctl --user stop kinode` after `start.sh`.
+closes by itself after half an hour. Ctrl-C closes it too, or `systemctl --user stop kinode` after `start.sh`.
 
 **Films** opens the shelves: search and browse Stremio addons, look through this computer, or paste a direct link.
 Cinemeta (titles) and OpenSubtitles are there from the start. For the films themselves add an addon set up with your debrid

@@ -152,7 +152,7 @@ priv fn run(wish: Wish) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     let link = "http://127.0.0.1:${wish.port + 1}/$host_secret/"
     say("\nYour seat:  $link")
     say("The link for friends is on that page. They must be able to reach port ${wish.port}.")
-    say("Ctrl-C ends the show, and so does the button on your page.\n")
+    say("Ctrl-C closes kinode, and so does the button under Films, Settings.\n")
     if !wish.quiet { open_page(link) }
     serve(move set, move first, friends, host, bell)?
 }

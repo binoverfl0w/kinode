@@ -453,7 +453,10 @@ export class Library {
         field("upload", "Upload for the film, in Mbit/s", "About 80 % of what a speed test says is wise.", s.upload / 1000, { type: "number", min: 0.5, max: 1000, step: "any", required: true }),
         field("helpers", "Servers that help browsers find each other", "One a line. STUN tells them their own address: stun:host:port. TURN carries the film where networks allow no direct lines: turn:host:port,user,password. Holds for who comes in after this.", s.helpers.join("\n"), { rows: 3, spellcheck: "false" }),
         field("address", "Address friends reach you at", "Leave empty for your own public address. With a tunnel, the beginning of its link: https://name:10000", s.address),
-        el("div", {}, el("button", {}, "Save"), said)));
+        el("div", {}, el("button", {}, "Save"), said)),
+      el("h2", {}, "When the evening is over"),
+      el("p", { class: "hush" }, "Closing kinode stops it on this computer. Everybody is told, and the link stops working. Left alone, it closes some time after everybody has gone."),
+      el("button", { onclick: () => document.getElementById("end").showModal() }, "Close kinode"));
   }
 }
 

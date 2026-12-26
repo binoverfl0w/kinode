@@ -40,7 +40,7 @@
     <button id="shelves" class="flat" hidden>Films</button>
     <button id="invite" aria-label="Invite friends" hidden>Invite<span class="long"> friends</span></button>
     <button id="circle-open" aria-expanded="false" aria-controls="circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 18h14z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="5" r="4"/><circle cx="5" cy="18" r="4"/><circle cx="19" cy="18" r="4"/></svg><span id="circle-count">1</span></button>
-    <button id="end-open" class="flat" aria-label="End the show" title="End the show for everybody" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.500a8.500 8.500 0 1 0 10 0M12 2v10" fill="none" stroke="currentColor" stroke-width="3"/></svg><span class="long">End the show</span></button>
+    <button id="stop-open" class="flat" aria-label="Stop the film" title="Stop the film for everybody" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z" fill="currentColor"/></svg><span class="long">Stop the film</span></button>
   </header>
   <footer class="veil">
     <button id="play" class="icon" aria-label="Play" hidden><svg viewBox="0 0 24 24"><path/></svg></button>
@@ -125,10 +125,15 @@
     <p id="hint"></p>
     <form method="dialog"><button>Close</button></form>
   </dialog>
+  <dialog id="stop">
+    <h3>Stop the film?</h3>
+    <p>It comes off for everybody. The room stays open, ready for another one.</p>
+    <form method="dialog" class="ends"><button id="stop-sure">Stop it</button><button class="quiet" autofocus>Keep watching</button></form>
+  </dialog>
   <dialog id="end">
-    <h3>End the show?</h3>
-    <p>It ends for everybody, and the link stops working. Closing this tab only takes you out of the room.</p>
-    <form method="dialog" class="ends"><button id="end-sure">End it for everybody</button><button class="quiet" autofocus>Keep watching</button></form>
+    <h3>Close kinode?</h3>
+    <p>The show is over for everybody then, and the link stops working.</p>
+    <form method="dialog" class="ends"><button id="end-sure">Close it</button><button class="quiet" autofocus>Stay</button></form>
   </dialog>
 </main>
 </html>

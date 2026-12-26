@@ -13,7 +13,7 @@ try {
   const mouse = async (sel, page = host) => { await page.mouse.move(500, 300); await page.mouse.move(520, 310); await page.click(sel); };
   const middle = async (page = host, count = 1) => { await page.mouse.click(520, 310, { count }); await wait(450); };
   const said = async (page = host) => page.evaluate(() => said.splice(0).join());
-  const open = (page = host) => page.evaluate(() => ["write", "circle", "looks", "library"].filter(id => !document.getElementById(id).hidden).concat(["card", "tracks"].filter(id => document.getElementById(id).open)).join());
+  const open = (page = host) => page.evaluate(() => ["write", "circle", "looks", "library"].filter(id => !document.getElementById(id).hidden).concat(["card", "tracks", "stop"].filter(id => document.getElementById(id).open)).join());
   const runs = () => host.evaluate(() => kinode.play.wanted);
   const shut = async (what, page = host) => { const o = await open(page), s = await said(page); check(what, !o && !s && await runs(), [o, s]); };
 

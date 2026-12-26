@@ -86,6 +86,9 @@ try {
 
   await allow(host, "Ada", "run");
   check("the right can be taken back", await until(ada, () => !kinode.may("run") && document.querySelector("#seek").disabled === !kinode.may("jump") && document.querySelector("#sizes").hidden));
+  await allow(host, "Ada", "run"); await until(ada, () => !document.querySelector("#stop-open").hidden);
+  await tap(ada, "#stop-open"); await press(ada, "Stop it", "#stop");
+  check("one who runs the show can stop the film", await all(everyone, () => !kinode.film.show && document.querySelector("#stop-open").hidden) && await host.evaluate(() => document.querySelector("#library").hidden));
   check("no errors in the pages", !errors.length, errors);
 } catch (e) { check("the script went to its end", false, [e.message, ...errors]); }
 await browser.close();
