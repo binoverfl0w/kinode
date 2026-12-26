@@ -129,7 +129,7 @@ async function enter(m) {
     $("hall").hidden = false;
     setInterval(ping, 2000);
     pieces.onwhole = () => { mesh?.tell({ have: pieces.whole() }); report(); };
-    for (const id of ["invite", "shelves"]) $(id).hidden = !m.host;
+    for (const id of ["invite", "shelves", "end-open"]) $(id).hidden = !m.host;
     if (m.host) invite(m);
   }
   if (!m.host) {
@@ -438,6 +438,8 @@ function publicAddress(relays) {
 }
 
 $("invite").onclick = () => $("card").showModal();
+$("end-open").onclick = () => $("end").showModal();
+$("end-sure").onclick = () => say({ t: "end" });
 $("copy").onclick = async () => {
   $("link").select();
   try { await navigator.clipboard.writeText($("link").value); } catch { document.execCommand("copy"); }
@@ -447,6 +449,7 @@ $("copy").onclick = async () => {
 
 // Controls
 
+const dialogs = [$("card"), $("tracks"), $("end")], asking = () => dialogs.some(d => d.open);
 const icon = (id, d, label) => { $(id).querySelector("path").setAttribute("d", d); $(id).setAttribute("aria-label", label); };
 const toggle = () => {
   if (!me || !film.show || (!may("run") && !begun())) return;
@@ -499,7 +502,7 @@ video.ondblclick = full;
 // The finger that brings the buttons back does not press the one that appears under it.
 $("hall").addEventListener("click", e => { if (down.finger && down.idle && e.target.closest(".veil")) e.stopPropagation(); }, true);
 // Beside a dialog, from the press to the release: a selection may well end out there.
-for (const d of [$("card"), $("tracks")]) {
+for (const d of dialogs) {
   const beside = e => { const b = d.getBoundingClientRect(); return e.target === d && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom); };
   let began = false;
   d.onpointerdown = e => { began = beside(e); };
@@ -510,11 +513,11 @@ for (const v of document.querySelectorAll(".veil")) v.onmousedown = e => { if (e
 addEventListener("pointerup", () => { if (["volume", "seek"].includes(document.activeElement?.id)) document.activeElement.blur(); });
 
 addEventListener("keydown", e => {
-  if (e.key === "Escape" && !$("card").open && !$("tracks").open) {
+  if (e.key === "Escape" && !asking()) {
     if ($("library").hidden) { if (putAway()) return; }
     else if (e.target.id !== "search" || !e.target.value) return library?.close();
   }
-  if (!me || over || !player || $("card").open || $("tracks").open || !$("library").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!me || over || !player || asking() || !$("library").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   const act = { " ": toggle, k: toggle, f: full, m: () => (video.muted = !video.muted), t: () => talking(true), Enter: () => talking(true), ArrowLeft: () => jump(player.target() - 10), ArrowRight: () => jump(player.target() + 10) }[e.key];
   if (!act || ([" ", "Enter"].includes(e.key) && e.target.tagName === "BUTTON") || (e.key.startsWith("Arrow") && e.target.id === "volume")) return;
   e.preventDefault();
@@ -522,7 +525,7 @@ addEventListener("keydown", e => {
 });
 
 let idle;
-const wake = () => { document.body.classList.remove("idle"); clearTimeout(idle); idle = setTimeout(() => { if (play?.running && !looks.open && $("write").hidden && !$("card").open && !$("tracks").open) document.body.classList.add("idle"); }, 2800); };
+const wake = () => { document.body.classList.remove("idle"); clearTimeout(idle); idle = setTimeout(() => { if (play?.running && !looks.open && $("write").hidden && !asking()) document.body.classList.add("idle"); }, 2800); };
 for (const e of ["pointermove", "pointerdown", "keydown"]) addEventListener(e, wake, true);
 
 // For the tests, and for anyone looking into a stutter.

@@ -1,7 +1,7 @@
 // How a show ends: by the host's button, not by a closed tab or a friend, and by itself once everybody has left.
 //   node tools/ending.mjs           makes its own short film
 import { readdirSync } from "node:fs";
-import { all, browse, check, errors, film, finish, folder, invitation, port, shot, sit as seat, start, tap, until, wait } from "./rig.mjs";
+import { all, browse, check, errors, film, finish, folder, invitation, port, press, shot, sit as seat, start, tap, until, wait } from "./rig.mjs";
 
 const PORT = port(8940), dir = folder("ending"), clip = dir + "/film.mkv";
 film(clip, 60);
@@ -23,15 +23,23 @@ try {
   await bo.evaluate(() => { const W = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { W.call(this, d); WebSocket.prototype.send = W; W.call(this, '{"t":"end"}'); }; });
   await until(ada, () => kinode.seats.length === 2);
   check("a friend cannot end it", k.process.exitCode === null && await ada.evaluate(() => kinode.play.running));
-  check("nor sees a button for it", !(await ada.evaluate(() => { document.querySelector("#circle-open").click(); return document.querySelector("#house-end").offsetParent; })));
+  check("nor sees a button for it", !(await ada.evaluate(() => { return document.querySelector("#end-open").offsetParent; })));
   await shot(ada, "friend");
 
-  await tap(host, "#circle-open"); await tap(host, "#house-end");
-  check("the button asks first", await host.evaluate(() => document.querySelector("#house-end").textContent === "Really end it for everybody?") && k.process.exitCode === null);
-  await host.evaluate(() => document.querySelector("#house-end").scrollIntoView()); await shot(host, "sure");
-  await wait(4200);
-  check("and forgets about it", await host.evaluate(() => document.querySelector("#house-end").textContent === "End the show") && k.process.exitCode === null);
-  await tap(host, "#house-end"); await tap(host, "#house-end");
+  const fits = () => host.evaluate(() => { const b = document.querySelector("#end-open").getBoundingClientRect(), h = document.querySelector("h2").getBoundingClientRect(); const edge = document.querySelector("header.veil").getBoundingClientRect().right; return b.width > 20 && b.right <= edge && document.querySelector("#full").getBoundingClientRect().right <= edge && h.width >= 60; });
+  for (const [width, room] of [[1280], [1280, true], [800, true], [390]]) {
+    await host.setViewport({ width, height: 800 });
+    if (room) await tap(host, "#circle-open");
+    await host.mouse.move(200, 200); await host.mouse.move(210, 210); await wait(200);
+    check(`all buttons fit at ${width}${room ? " beside the room" : ""}`, await fits());
+    await shot(host, `host-${width}${room ? "-room" : ""}`);
+    if (room) await tap(host, "#circle-open");
+  }
+  await tap(host, "#end-open");
+  check("the button asks first", await host.evaluate(() => document.querySelector("#end").open) && k.process.exitCode === null);
+  await shot(host, "sure-phone"); await host.setViewport({ width: 1280, height: 800 }); await shot(host, "sure"); await press(host, "Keep watching", "#end"); await wait(300);
+  check("and takes no for an answer", await host.evaluate(() => !document.querySelector("#end").open && kinode.play.running) && k.process.exitCode === null);
+  await tap(host, "#end-open"); await press(host, "End it for everybody", "#end");
   check("then everybody is told", await all([host, ada], () => document.body.classList.contains("shut")) && /^The show is over. You can/.test(await told(host)) && /^The show is over. Thank/.test(await told(ada)), [await told(host), await told(ada)]);
   check("and kinode has ended, with nothing left behind", await over(k));
 

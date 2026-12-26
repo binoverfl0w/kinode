@@ -81,7 +81,7 @@ On Windows it also needs PowerShell 7 and Visual Studio's C++ tools; `./build.ps
 Your seat opens in your browser. Press **Invite friends** there and send them the link. You have the controls:
 play, pause and jump, for everyone at once. Space, arrow keys, F, M and T (chat) work.
 
-To finish, open the room at the top right and press **End the show**. Everybody is told, the link stops working and the film's pieces are
+To finish, press **End the show** at the top right. Everybody is told, the link stops working and the film's pieces are
 cleared away. Closing your tab only takes you out: friends can watch on, and your link takes you back. Once everybody has left, kinode
 ends by itself after half an hour. Ctrl-C ends it too, or `systemctl --user stop kinode` after `start.sh`.
 

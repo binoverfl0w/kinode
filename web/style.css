@@ -51,6 +51,9 @@ h2 { font-size: 22px; font-weight: 900; flex: 1; line-height: 1.2; text-wrap: ba
 #net circle.hub-eye { fill: var(--bone) }
 #net text { font: 900 17px Kinky, monospace; fill: var(--bone); text-anchor: middle; dominant-baseline: central }
 #net .takes:not(.wait) text { fill: var(--ink) }
+#end-open svg { display: none; width: 24px; height: 24px }
+#end form { margin-top: 24px; flex-wrap: wrap; gap: 10px 24px }
+#end button { white-space: nowrap }
 .icon { background: none; padding: 8px; width: 44px; height: 44px; flex: none; color: var(--bone) }
 .icon svg { width: 100%; height: 100%; fill: currentColor; display: block }
 /* Only where there is likely to be a keyboard, and room. */
@@ -153,7 +156,6 @@ option { background: var(--bone); color: var(--ink) }
 .ways b { display: block; font-size: 16px }
 .ways input { appearance: none; flex: none; width: 20px; height: 20px; margin: 1px 0 0; border: 3px solid var(--ink); border-radius: 50%; background: #fff8; cursor: pointer }
 .ways input:checked { background: radial-gradient(var(--red) 0 5px, #fff8 6px) }
-#house-end { justify-self: start; margin-top: 8px }
 #give-limit-row { display: grid; gap: 6px }
 #give-limit-row label { font-weight: 900; font-size: 15px }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 15px; cursor: pointer }
@@ -280,6 +282,9 @@ option { background: var(--bone); color: var(--ink) }
 .fields { display: grid; gap: 6px; max-width: 640px }
 .fields label { font-weight: 900; margin-top: 10px }
 
+/* The film's name needs the room. */
+@media (max-width: 760px) { header.veil .long { display: none } #end-open svg { display: block } }
+@media (max-width: 1100px) { .roomy header.veil .long { display: none } .roomy #end-open svg { display: block } .roomy :is(#volume, #length, .key) { display: none } }
 @media (max-width: 760px) {
   #library > header { flex-wrap: wrap }
   #find { order: 9; flex-basis: 100% }
@@ -292,6 +297,7 @@ option { background: var(--bone); color: var(--ink) }
   .addons img, .addons .hush { display: none }
   .addons b { grid-column: 1 }
   #shelves { padding: 12px 0 }
+  #end-open { padding: 10px 0 }
   .icon { width: 38px; height: 44px; padding: 6px }
   #play { width: 44px; height: 44px; padding: 10px }
   #length { display: none }

@@ -38,8 +38,9 @@
   <header class="veil">
     <h2 id="title"></h2>
     <button id="shelves" class="flat" hidden>Films</button>
-    <button id="invite" hidden>Invite friends</button>
+    <button id="invite" aria-label="Invite friends" hidden>Invite<span class="long"> friends</span></button>
     <button id="circle-open" aria-expanded="false" aria-controls="circle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 18h14z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="5" r="4"/><circle cx="5" cy="18" r="4"/><circle cx="19" cy="18" r="4"/></svg><span id="circle-count">1</span></button>
+    <button id="end-open" class="flat" aria-label="End the show" title="End the show for everybody" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.500a8.500 8.500 0 1 0 10 0M12 2v10" fill="none" stroke="currentColor" stroke-width="3"/></svg><span class="long">End the show</span></button>
   </header>
   <footer class="veil">
     <button id="play" class="icon" aria-label="Play" hidden><svg viewBox="0 0 24 24"><path/></svg></button>
@@ -85,8 +86,6 @@
       <label class="switch">Your upload, at most Mbit/s<input id="house-upload" type="number" min="0.5" max="1000" step="any"></label>
       <p id="house-load" class="numbers"></p>
       <p id="house-tight" class="flag" hidden>That is more than your upload limit. Let more friends pass the film on, or pick a smaller picture.</p>
-      <button id="house-end" type="button">End the show</button>
-      <p class="hush">For everybody, and the link stops working. Closing this tab only takes you out of the room.</p>
     </section>
     <h4>Friends</h4>
     <p id="nobody" class="hush">Nobody else yet.</p>
@@ -125,6 +124,11 @@
     <div class="row"><input id="link" readonly aria-label="Link for friends"><button id="copy" autofocus>Copy</button></div>
     <p id="hint"></p>
     <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <dialog id="end">
+    <h3>End the show?</h3>
+    <p>It ends for everybody, and the link stops working. Closing this tab only takes you out of the room.</p>
+    <form method="dialog" class="ends"><button id="end-sure">End it for everybody</button><button class="quiet" autofocus>Keep watching</button></form>
   </dialog>
 </main>
 </html>
